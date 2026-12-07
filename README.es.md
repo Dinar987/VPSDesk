@@ -28,7 +28,7 @@ uv python install --no-bin cpython-3.12-macos-aarch64-none cpython-3.12-macos-x8
 open "build/VPS Desk.app"
 ```
 
-El script compila una aplicación universal para Mac que incluye Python y le aplica una firma ad hoc local.
+El script compila una aplicación universal para Mac que incluye Python y le aplica una firma ad hoc local. También guarda `VPSDesk-macOS-universal.zip` y `SHA256SUMS.txt` en `build/` tras comprobar si el ZIP contiene rutas de carpetas personales de macOS.
 
 ## Primera sesión
 

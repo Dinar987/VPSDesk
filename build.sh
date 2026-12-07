@@ -3,7 +3,9 @@ set -euo pipefail
 cd "$(dirname "$0")"
 out="${1:-$PWD/build}"
 mkdir -p "$out" "$out/module-cache" "$out/AppIcon.iconset"
-app="$out/VPS Desk.app"
+staging="$(mktemp -d "$out/.release.XXXXXXXX")"
+trap 'rm -rf "$staging"' EXIT
+app="$staging/VPS Desk.app"
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
 for arch in arm64 x86_64; do
   /usr/bin/swiftc -target "$arch-apple-macos12.0" -swift-version 5 -O -module-cache-path "$out/module-cache" -framework AppKit -framework WebKit App.swift -o "$out/VPSDesk-$arch"
@@ -30,7 +32,17 @@ for arch in arm64 x86_64; do
   cp "$runtime/bin/python3.12" "$dest/bin/"
   cp "$runtime/lib/libpython3.12.dylib" "$dest/lib/"
   /usr/bin/rsync -a --exclude='__pycache__' --exclude='site-packages' --exclude='test' --exclude='tests' --exclude='idlelib' --exclude='tkinter' --exclude='_tkinter*' --exclude='ensurepip' "$runtime/lib/python3.12/" "$dest/lib/python3.12/"
+  /usr/bin/python3 -B release_tools.py relocate-sysconfig "$dest/lib/python3.12"
+  /usr/bin/install_name_tool -id '@rpath/libpython3.12.dylib' "$dest/lib/libpython3.12.dylib"
+  /usr/bin/codesign --force --sign - "$dest/lib/libpython3.12.dylib"
 done
 /usr/bin/codesign --force --sign - "$app"
-/usr/bin/codesign --verify --strict "$app"
+/usr/bin/codesign --verify --deep --strict "$app"
+
+archive="VPSDesk-macOS-universal.zip"
+/usr/bin/ditto -c -k --norsrc --noextattr --noqtn --keepParent "$app" "$staging/$archive"
+/usr/bin/python3 -B release_tools.py check-zip "$staging/$archive"
+(cd "$staging" && /usr/bin/shasum -a 256 "$archive" > SHA256SUMS.txt)
+/usr/bin/rsync -a --delete "$app/" "$out/VPS Desk.app/"
+mv "$staging/$archive" "$staging/SHA256SUMS.txt" "$out/"
 

@@ -28,7 +28,7 @@ uv python install --no-bin cpython-3.12-macos-aarch64-none cpython-3.12-macos-x8
 open "build/VPS Desk.app"
 ```
 
-The script builds a universal Mac app with its own Python runtime and signs it locally with an ad hoc signature.
+The script builds a universal Mac app with its own Python runtime and signs it locally with an ad hoc signature. It also writes `VPSDesk-macOS-universal.zip` and `SHA256SUMS.txt` to `build/` after checking the ZIP for macOS home directory paths.
 
 ## Your first session
 

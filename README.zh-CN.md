@@ -28,7 +28,7 @@ uv python install --no-bin cpython-3.12-macos-aarch64-none cpython-3.12-macos-x8
 open "build/VPS Desk.app"
 ```
 
-脚本会构建一个内置 Python 的通用 macOS 应用，并在本地进行 ad hoc 签名。
+脚本会构建一个内置 Python 的通用 macOS 应用，并在本地进行 ad hoc 签名。 构建脚本会检查 ZIP 中是否包含 macOS 用户主目录路径。检查通过后，`VPSDesk-macOS-universal.zip` 和 `SHA256SUMS.txt` 会写入 `build/`。
 
 ## 首次使用
 

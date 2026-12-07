@@ -28,7 +28,7 @@ uv python install --no-bin cpython-3.12-macos-aarch64-none cpython-3.12-macos-x8
 open "build/VPS Desk.app"
 ```
 
-Скрипт собирает универсальное приложение со встроенным Python и ставит локальную подпись ad hoc.
+Скрипт собирает универсальное приложение со встроенным Python и ставит локальную подпись ad hoc. В `build/` также появятся `VPSDesk-macOS-universal.zip` и `SHA256SUMS.txt`. Сборка проверяет содержимое ZIP на пути к домашним папкам macOS.
 
 ## Первый сеанс
 
