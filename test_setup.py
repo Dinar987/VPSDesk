@@ -1,0 +1,168 @@
+"""Offline checks for SSH trust, credential handling and recoverable setup state."""
+
+import base64
+import hashlib
+import io
+import pathlib
+import subprocess
+import tempfile
+import unittest
+from unittest.mock import patch
+
+import clipboard_key
+import clipboard_setup
+import provision
+import provision_guest
+
+
+class SetupTests(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory(prefix="VPS Desk check ")
+        self.addCleanup(self.temp.cleanup)
+        self.root = pathlib.Path(self.temp.name)
+        self.host = provision.endpoint("vps.example", 2222, "ubuntu")
+        self.raw = b"fixture public key"
+        self.key = base64.b64encode(self.raw).decode()
+
+    def scan(self, key=None):
+        out = "vps.example ssh-ed25519 " + (key or self.key) + "\n"
+        with patch("subprocess.run", return_value=subprocess.CompletedProcess([], 0, stdout=out)):
+            return provision.scan(self.root, "vps.example", 2222, "ubuntu")
+
+    def test_address_validation(self):
+        self.assertEqual(provision.endpoint("2001:db8::1", "2200", "root")["port"], 2200)
+        for host, port, user in [
+            ("-oProxyCommand=foo", 22, "root"),
+            ("ok", 22, "root@host"),
+            ("ok", True, "root"),
+            ("a..b", 22, "root"),
+            ("a/b", 22, "root"),
+            ("ok", 65536, "root"),
+        ]:
+            with self.subTest(host=host, port=port, user=user), self.assertRaises(ValueError):
+                provision.endpoint(host, port, user)
+
+    def test_fingerprint_pin_and_one_time_confirmation(self):
+        challenge = self.scan()
+        expected = "SHA256:" + base64.b64encode(hashlib.sha256(self.raw).digest()).decode().rstrip("=")
+        self.assertEqual(challenge["fingerprint"], expected)
+        with patch("subprocess.run") as launch:
+            provision.begin(self.root, challenge["token"])
+            self.assertEqual(launch.call_args.args[0][:3], ["/usr/bin/open", "-a", "Terminal"])
+        self.assertEqual(provision.status(self.root)["state"], "queued")
+        with self.assertRaises(ValueError):
+            provision.begin(self.root, challenge["token"])
+        with self.assertRaisesRegex(ValueError, "изменился"):
+            self.scan(base64.b64encode(b"different fixture key").decode())
+        self.assertIsNone(provision.profile(self.root))
+
+    def test_roles_and_spaces(self):
+        args = provision.connection(self.root, self.host, provision.RUN)
+        self.assertIn("StrictHostKeyChecking=yes", args)
+        self.assertIn("ForwardAgent=no", args)
+        self.assertIn("ClearAllForwardings=yes", args)
+        self.assertIn("BatchMode=yes", args)
+        self.assertIn("PreferredAuthentications=publickey", args)
+        self.assertIn('UserKnownHostsFile="' + str(provision.pinned(self.root, self.host)) + '"', args)
+        self.assertEqual(args[-4:], ["-l", provision.RUN, "--", "vps.example"])
+        initial = provision.connection(self.root, self.host, "ubuntu", interactive=True, initial=True)
+        self.assertNotIn("BatchMode=yes", initial)
+        self.assertNotIn(str(provision.keyfile(self.host)), initial)
+        self.assertIn("-tt", initial)
+
+    def test_closed_terminal_and_unfinished_profile(self):
+        provision.save(
+            self.root / "setup-state.json", {"state": "running", "host": "vps.example", "step": 3}
+        )
+        self.assertEqual(provision.status(self.root)["state"], "error")
+        self.assertIsNone(provision.profile(self.root))
+        with self.assertRaisesRegex(ValueError, "устарела"):
+            provision.run_setup(self.root, "bad")
+
+    def test_viewer_uses_the_port_of_each_new_or_reused_tunnel(self):
+        shortcut = self.root / "Desktop/Экран VPS.command"
+        shortcut.parent.mkdir()
+        shortcut.touch(mode=0o700)
+        for profile, destination in ((None, "/run/ai-vps-screen.sock"), (self.host, "127.0.0.1:5919")):
+            with self.subTest(profile=profile), patch.object(pathlib.Path, "home", return_value=self.root), \
+                    patch("socket.socket") as local, patch("socket.create_connection") as probe, \
+                    patch("subprocess.run", return_value=subprocess.CompletedProcess([], 0)) as run:
+                local.return_value.__enter__.return_value.getsockname.return_value = ("127.0.0.1", 41025)
+                probe.return_value.__enter__.return_value.makefile.return_value = io.BytesIO(b"RFB ")
+                provision.screen(self.root, profile, self.root)
+                tunnel, viewer = [call.args[0] for call in run.call_args_list]
+                self.assertEqual(tunnel[tunnel.index("-L") + 1], "127.0.0.1:41025:" + destination)
+                self.assertEqual(tunnel[-1], self.host["host"] if profile else "ai-vps")
+                self.assertEqual(viewer, ["/usr/bin/open", "-n", "-b", "com.tigervnc.tigervnc", "--args",
+                                          "-Shared", "-SendClipboard=1", "-AcceptClipboard=1", "127.0.0.1::41025"])
+                run.reset_mock()
+                provision.screen(self.root, profile, self.root)
+                check, reopened = [call.args[0] for call in run.call_args_list]
+                self.assertEqual(check[check.index("-O") + 1], "check")
+                self.assertEqual(reopened, viewer)
+
+    def test_expired_timer_cannot_revert_another_attempt(self):
+        state = self.root / "rollback.json"
+        provision.save(state, {"attempt": "aabbcc"})
+        with patch.object(provision_guest, "PENDING", state), patch.object(provision_guest, "cmd") as run:
+            provision_guest.rollback("previous")
+        run.assert_not_called()
+        self.assertEqual(provision.read(state), {"attempt": "aabbcc"})
+
+    def test_shortcuts_use_desktop_identity_for_both_connection_types(self):
+        shortcut = self.root / "Desktop/Экран VPS.command"
+        shortcut.parent.mkdir()
+        shortcut.touch()
+        with patch.object(pathlib.Path, "home", return_value=self.root), patch("subprocess.run") as run:
+            run.return_value = subprocess.CompletedProcess([], 0, stdout=b'{"message":"ok"}')
+            for profile, display in ((self.host, ":19"), (None, ":0")):
+                self.assertEqual(provision.enable_shortcuts(self.root, profile), {"message": "ok"})
+                args = run.call_args.args[0]
+                self.assertEqual(args[-1], "/usr/bin/python3 -I - " + display)
+                self.assertIn("StrictHostKeyChecking=yes", args)
+                self.assertIn(provision.VIEW if profile else "ai-vps", args)
+                compile(run.call_args.kwargs["input"], "remote-setup", "exec")
+            run.return_value = subprocess.CompletedProcess([], 1, stdout=b'{"error":"conflict"}')
+            with self.assertRaisesRegex(ValueError, "conflict"):
+                provision.enable_shortcuts(self.root, self.host)
+
+    def test_shortcuts_preserve_conflicts_and_can_be_applied_twice(self):
+        base = self.root / "clipboard"
+        base.mkdir()
+        conflict = "/commands/custom/<Alt>Cyrillic_em"
+        props = {"/commands/custom/override": "true", conflict: "my-command"}
+        def fake_run(args, **kw):
+            output = ""
+            if args[-1] == "-l":
+                output = "\n".join(props)
+            elif "-s" in args:
+                props[args[args.index("-p") + 1]] = args[-1]
+            return subprocess.CompletedProcess(args, 0, stdout=output)
+        with patch.object(pathlib.Path, "home", return_value=self.root), \
+                patch.object(clipboard_setup, "BASE", base), patch.object(clipboard_setup, "ensure_tools") as tools, \
+                patch("subprocess.run", side_effect=fake_run) as run, \
+                patch("subprocess.check_output", side_effect=lambda args, **kw: props[args[-1]]):
+            with self.assertRaisesRegex(ValueError, "Cyrillic_em"):
+                clipboard_setup.configure(b"fixture")
+            tools.assert_not_called()
+            self.assertEqual(props.pop(conflict), "my-command")
+            clipboard_setup.configure(b"fixture")
+            for mod in ("Alt", "Super"):
+                for key, action in clipboard_setup.KEYS.items():
+                    self.assertTrue(props[f"/commands/custom/<{mod}>{key}"].endswith(" " + action))
+            self.assertTrue((self.root / ".config/autostart/vpsdesk-clipboard.desktop").is_file())
+            run.reset_mock()
+            clipboard_setup.configure(b"fixture")
+            self.assertFalse(any("-s" in call.args[0] for call in run.call_args_list))
+
+    def test_first_russian_key_uses_spare_non_modifier_slots(self):
+        mapping = "keycode 8 =\nkeycode 9 = Escape\nkeycode 54 = c C\nkeycode 103 =\nkeycode 204 =\n"
+        with patch("subprocess.check_output", side_effect=[mapping, "mod1 BadKey (0xcc)"]), \
+                patch("subprocess.run") as run:
+            clipboard_key.prepare_keymap()
+        self.assertEqual(run.call_args.args[0], ["xmodmap", "-e", "keycode 8 = Cyrillic_es Cyrillic_ES",
+                                                  "-e", "keycode 103 = Cyrillic_em Cyrillic_EM"])
+
+
+if __name__ == "__main__":
+    unittest.main(verbosity=2)

@@ -1,0 +1,1066 @@
+"use strict";
+const $ = (s) => document.querySelector(s),
+  $$ = (s) => Array.from(document.querySelectorAll(s));
+
+// Early Monterey WebKit treats <dialog> as an ordinary element.
+function enableLegacyDialogs() {
+  const dialogs = $$("dialog");
+  if (typeof dialogs[0].showModal === "function") return;
+  const shell = $(".shell");
+  let active = null, opener = null;
+  const controls = () => Array.from(active.querySelectorAll("button:enabled, input:enabled, select:enabled"))
+    .filter((node) => node.getClientRects().length > 0);
+
+  for (const dialog of dialogs) {
+    dialog.setAttribute("role", "dialog");
+    dialog.setAttribute("aria-modal", "true");
+    dialog.tabIndex = -1;
+    if (!("open" in dialog)) {
+      Object.defineProperty(dialog, "open", { get: () => dialog.hasAttribute("open") });
+    }
+    dialog.showModal = () => {
+      if (active === dialog) return;
+      if (active) active.close();
+      opener = document.activeElement;
+      active = dialog;
+      dialog.setAttribute("open", "");
+      document.body.classList.add("legacy-modal-open");
+      (controls()[0] || dialog).focus();
+      shell.setAttribute("aria-hidden", "true");
+    };
+    dialog.close = () => {
+      if (active !== dialog) return;
+      active = null;
+      dialog.removeAttribute("open");
+      document.body.classList.remove("legacy-modal-open");
+      shell.removeAttribute("aria-hidden");
+      if (opener && opener.isConnected) opener.focus();
+      dialog.dispatchEvent(new Event("close"));
+    };
+  }
+  document.addEventListener("focusin", (event) => {
+    if (active && !active.contains(event.target)) (controls()[0] || active).focus();
+  });
+  document.addEventListener("keydown", (event) => {
+    if (!active) return;
+    if (event.key === "Escape") {
+      event.preventDefault();
+      event.stopImmediatePropagation();
+      active.close();
+    } else if (event.key === "Tab") {
+      const buttons = controls();
+      const first = buttons[0] || active, last = buttons[buttons.length - 1] || active;
+      if (document.activeElement === (event.shiftKey ? first : last) || !buttons.includes(document.activeElement)) {
+        event.preventDefault();
+        (event.shiftKey ? last : first).focus();
+      }
+    }
+  }, true);
+}
+const el = (tag, cls = "", value = "") => {
+  const n = document.createElement(tag);
+  if (cls) n.className = cls;
+  n.textContent = value;
+  return n;
+};
+function icon(name) {
+  const image = el("img", "icon");
+  image.src = "icons/" + name + ".png";
+  image.alt = "";
+  return image;
+}
+const states = {
+  ready: "Готов",
+  running: "Агент работает",
+  queued: "В очереди",
+  permission: "Нужно решение",
+};
+const labels = { claude: "Claude Code", agy: "Antigravity" },
+  pending = new Map(),
+  history = new Map(), drafts = new Map();
+const modelLists = new Map(), modelSelections = new Map();
+const refreshModelsValue = "\u0001refresh";
+let serverName = "", chatLimit = 400,
+  number = 0,
+  all = [],
+  id = null,
+  task = null,
+  tab = "chat",
+  picking = null,
+  picked = new Set(),
+  review = null,
+  snapshotSeq = null,
+  selection = new Map(),
+  focusFile = null,
+  lastLimits = null,
+  network = null,
+  isTick = false,
+  actionBusy = false;
+const fmt = (n) =>
+  n < 1024 ? n + " Б" : n < 1048576 ? Math.round(n / 1024) + " КБ" : (n / 1048576).toFixed(1) + " МБ";
+const timeLabel = (t) => new Date(t * 1000).toLocaleTimeString("ru", { hour: "2-digit", minute: "2-digit" });
+const uuid = () =>
+  Array.from(crypto.getRandomValues(new Uint8Array(16)), (b) => b.toString(16).padStart(2, "0")).join("");
+function call(op, params = {}) {
+  return new Promise((resolve, reject) => {
+    const req = ++number;
+    pending.set(req, { resolve, reject });
+    window.webkit.messageHandlers.desk.postMessage({ req, op, params });
+  });
+}
+window.deskReceive = (p) => {
+  const c = pending.get(p.req);
+  if (!c) return;
+  pending.delete(p.req);
+  p.ok ? c.resolve(p.value) : c.reject(new Error(p.error || "Ошибка"));
+};
+window.deskStopped = () => {
+  for (const t of pending.values()) t.reject(new Error("Локальная служба завершилась"));
+  pending.clear();
+  note("Локальная служба завершилась. Открой приложение заново.");
+};
+function note(t) {
+  const n = $("#notice");
+  n.hidden = !t;
+  n.textContent = t || "";
+}
+function conn(ok) {
+  network = ok;
+  $("#conn").textContent = ok ? "SSH подключён" : "Нет связи с VPS";
+  $("#connectionText").textContent = ok ? serverName : "Переподключение автоматически";
+}
+function action(fn) {
+  return async () => {
+    if (actionBusy) return;
+    actionBusy = true;
+    try {
+      note("");
+      await fn();
+    } catch (e) {
+      if (e.message !== "Отменено") note(e.message);
+    } finally {
+      actionBusy = false;
+    }
+  };
+}
+async function refresh() {
+  const home = await call("home");
+  all = home.sessions;
+  const changed = serverName !== home.server;
+  serverName = home.server;
+  if (changed) {
+    lastLimits = null;
+    $("#clipboardFeedback").textContent = "";
+    showClipboardSettings();
+  }
+  if (!serverName || changed) {
+    $("#conn").textContent = serverName || "VPS не подключён";
+    $("#connectionText").textContent = serverName ? "Подключение по ключу" : "Открой мастер настройки";
+  }
+  $("#homeNew").textContent = serverName ? "Выбрать папку…" : "Подключить VPS…";
+  $("#vnc").disabled = $("#flow").disabled = $("#downloads").disabled = !serverName;
+  $$(".limits").forEach((b) => b.disabled = !serverName);
+  drawSide();
+}
+const sessionDate = (s) => new Date(s.created * 1000).toLocaleString("ru", {
+  day: "numeric", month: "short", hour: "2-digit", minute: "2-digit",
+});
+let sidebarFingerprint = "";
+const chatTitle = (s) => s?.title || (s?.number ? "Чат " + s.number : "Новый чат");
+function drawSide() {
+  const key = JSON.stringify([id, all.map((s) => [s.id, s.path, s.title, s.status, s.phase])]);
+  if (key === sidebarFingerprint) return;
+  sidebarFingerprint = key;
+  const projects = $("#projects"), sessions = $("#sessions");
+  projects.replaceChildren();
+  sessions.replaceChildren();
+  $("#sideNav").hidden = !all.length;
+  const active = all.find((s) => s.id === id) || all[0];
+  const paths = new Set();
+  function sideButton(list, name, label, title, selected, target, activity = "") {
+    const b = el("button", "sideItem");
+    b.append(icon(name), el("span", "", label));
+    if (activity) b.append(el("small", "", activity));
+    b.title = title;
+    if (selected) b.setAttribute("aria-current", "true");
+    b.onclick = action(() => target !== id && openTask(target));
+    list.append(b);
+  }
+  for (const s of all) {
+    if (!paths.has(s.path)) {
+      paths.add(s.path);
+      sideButton(projects, "folder", s.name, s.path, active.path === s.path,
+        s.path === active.path ? active.id : s.id);
+    }
+    if (s.path !== active.path) continue;
+    const label = chatTitle(s);
+    const status = { missing: "Копия на VPS утрачена", closed: "Завершён", upload: "Ожидает отправки" }[s.status];
+    const activity = s.status === "open" && s.id !== id && s.phase !== "ready" ? states[s.phase] : "";
+    sideButton(sessions, "bubble.left", label, [label, sessionDate(s), status || states[s.phase]].join(" · "),
+      s.id === id, s.id, activity);
+  }
+}
+async function openTask(sid) {
+  if (id) drafts.set(id, { text: $("#prompt").value, agent: $("#agent").value });
+  id = sid;
+  const draft = drafts.get(sid);
+  $("#prompt").value = draft?.text || "";
+  $("#agent").value = draft?.agent || "claude";
+  $("#model").replaceChildren(new Option("Модель сеанса", ""));
+  delete $("#model").dataset.key;
+  $("#model").disabled = true;
+  chatLimit = 400;
+  $("#discard").hidden = true;
+  task = null;
+  review = null;
+  snapshotSeq = null;
+  focusFile = null;
+  selection.clear();
+  $("#filter").value = "";
+  drawFiles();
+  $("#chatQuota").hidden = true;
+  $("#quotaBtn").setAttribute("aria-expanded", "false");
+  $("#sessionActions").open = false;
+  $("#chatReview").hidden = $("#changeBadge").hidden = $("#snapshotCaption").hidden = true;
+  $("#chatFiles").replaceChildren();
+  $("#messages").replaceChildren();
+  chatFingerprint = "";
+  $("#workspace").hidden = false;
+  $("#home").hidden = true;
+  $("#diffpane").replaceChildren(el("div", "empty", "Выбери файл для сравнения."));
+  const current = all.find((s) => s.id === sid);
+  $("#projectTitle").textContent = chatTitle(current);
+  $("#location").textContent = current?.name || "Проект";
+  $("#location").title = current?.path || "";
+  $("#crumbSession").hidden = false;
+  setTab("chat");
+  sizePrompt();
+  drawSide();
+  let v = await call("view", { id: sid, after: lastSeq(sid) });
+  if (id !== sid) return;
+  update(v);
+  while (v.events.length === 250) {
+    v = await call("view", { id: sid, after: lastSeq(sid) });
+    if (id !== sid) return;
+    update(v);
+  }
+  if (v.review) {
+    try { await loadChanges(false); } catch (e) { if (id === sid) note(e.message); }
+  }
+  if (id !== sid) return;
+  setTab(v.status === "closed" || v.status === "missing" ? "review" : "chat");
+  if (v.status === "missing")
+    note("Временная копия на VPS завершена. На Mac доступен последний полученный снимок.");
+  if (v.status === "upload") note("Снимок подготовлен на Mac. Нажми «Повторить отправку».");
+}
+function update(v) {
+  const existing = history.get(v.id) || [];
+  let last = existing.length ? existing[existing.length - 1].seq : 0;
+  for (const e of v.events || [])
+    if (e.seq > last) {
+      existing.push(e);
+      last = e.seq;
+    }
+  history.set(v.id, existing);
+  const s = all.find((x) => x.id === v.id);
+  if (s) {
+    s.phase = v.phase;
+    s.status = v.status;
+    if (!s.title) {
+      const first = existing.find((e) => e.kind === "user");
+      if (typeof first?.body?.text === "string") s.title = first.body.text.trim().split("\n")[0].slice(0, 120);
+    }
+  }
+  if (id !== v.id) {
+    drawSide();
+    return;
+  }
+  task = v;
+  $("#projectTitle").textContent = chatTitle(s);
+  $("#location").textContent = v.name;
+  $("#location").title = v.path;
+  $("#phase").textContent =
+    v.status === "missing"
+      ? "Копия завершена на VPS"
+      : v.status === "closed"
+        ? "Завершён"
+        : v.outbox
+          ? "Ждёт отправки"
+          : states[v.phase] || v.phase;
+  $("#finish").hidden = v.status === "closed";
+  $("#sessionActions").hidden = v.status === "closed";
+  $("#phase").hidden = v.status === "open" && v.phase === "ready" && !v.outbox;
+  $("#stop").hidden =
+    v.status !== "open" || (!v.outbox && !["running", "queued", "permission"].includes(v.phase));
+  $("#send").disabled =
+    !!v.outbox || ["closed", "missing"].includes(v.status) || (v.status === "open" && v.phase !== "ready");
+  const retry = v.status === "upload";
+  $("#sendLabel").hidden = !retry;
+  $("#send img").hidden = retry;
+  $("#send").setAttribute("aria-label", retry ? "Повторить отправку" : "Отправить сообщение");
+  $("#send").title = retry ? "Повторить отправку" : "Отправить (⌘ Enter)";
+  $("#agent").disabled = v.status !== "open" || v.phase !== "ready" || !!v.outbox;
+  updateModels();
+  $("#capture").disabled = v.status !== "open" || v.phase !== "ready";
+  $("#grant").disabled = v.status !== "open";
+  $("#prompt").disabled = v.status !== "open";
+  renderMessages();
+  renderGrant();
+  renderQuota();
+  drawSide();
+}
+let chatFingerprint = "";
+function updateModels() {
+  const agent = $("#agent").value, key = id + "/" + agent, select = $("#model");
+  const blocked = !task || $("#agent").disabled;
+  let list = modelLists.get(key);
+  if (!list && !blocked) {
+    list = { loading: true };
+    modelLists.set(key, list);
+    call("models", { id, agent })
+      .then((r) => {
+        modelLists.set(key, { choices: r.models || [], legacy: r.legacy });
+        const previous = modelSelections.get(key);
+        if (previous && !r.models?.some((m) => m.id === previous)) {
+          modelSelections.delete(key);
+          if (key === id + "/" + $("#agent").value) note("Выбранная модель исчезла из списка. Проверь модель перед отправкой.");
+        }
+      })
+      .catch(() => modelLists.set(key, { choices: [], failed: true }))
+      .finally(() => {
+        if (key === id + "/" + $("#agent").value) updateModels();
+      });
+  }
+  const choices = list?.choices || [];
+  const chosen = modelSelections.get(key) || "";
+  // Polling runs while a native select menu may be open.
+  if (select.dataset.key !== key || select.renderedList !== list || select.dataset.chosen !== chosen) {
+    const options = [new Option(list?.loading ? "Загрузка моделей…" : "Модель сеанса", "")];
+    for (const m of choices) options.push(new Option(m.name, m.id));
+    if (chosen && !choices.some((m) => m.id === chosen)) options.push(new Option(chosen, chosen));
+    if (list && !list.loading && !list.legacy)
+      options.push(new Option(choices.length ? "Обновить список…" : "Повторить загрузку…", refreshModelsValue));
+    select.replaceChildren(...options);
+    select.value = chosen;
+    select.dataset.key = key;
+    select.dataset.chosen = chosen;
+    select.renderedList = list;
+  }
+  select.disabled = blocked || !list || !!list.loading || !!list.legacy;
+  select.title = list?.legacy ? "Сеанс открыт прежней версией. Выбор модели доступен в новом сеансе."
+    : list?.failed ? "Не удалось получить модели с VPS. Открой список для повторной загрузки."
+    : "Модель для следующего сообщения";
+}
+$("#agent").onchange = updateModels;
+$("#model").onchange = () => {
+  const key = id + "/" + $("#agent").value;
+  if ($("#model").value === refreshModelsValue) modelLists.delete(key);
+  else modelSelections.set(key, $("#model").value);
+  updateModels();
+};
+function renderMessages() {
+  if (!task) return;
+  const es = history.get(id) || [],
+    fp = id + "-" + es.length + "-" + task.phase + "-" + chatLimit;
+  if (fp !== chatFingerprint) {
+    chatFingerprint = fp;
+    const area = $("#messages"), thread = $("#chatThread"),
+      near = thread.scrollHeight - thread.scrollTop - thread.clientHeight < 70;
+    area.replaceChildren();
+    const shown = es.slice(-chatLimit);
+    if (es.length > chatLimit) {
+      const previous = el("button", "link", "Ещё сообщения выше · " + (es.length - chatLimit));
+      previous.onclick = () => {
+        chatLimit += 400;
+        renderMessages();
+      };
+      area.append(previous);
+    }
+    let previous = null;
+    for (const e of shown) {
+      if (e.kind === "end" || e.kind === "permission") continue;
+      const b = e.body || {};
+      if (e.kind === "delta" && previous && previous.kind === "delta" && previous.turn === b.turn) {
+        previous.node.textContent += b.text;
+        continue;
+      }
+      const type = e.kind === "delta" ? "assistant" : e.kind;
+      const n = el("div", "msg " + type),
+        who = el(
+          "div",
+          "who",
+          type === "user"
+            ? "Ты"
+            : type === "assistant"
+              ? labels[b.agent] || "Агент"
+              : type === "tool"
+                ? "Инструмент"
+                : type === "error"
+                  ? "Сообщение CLI"
+                  : type === "log_request"
+                    ? "Запрос логов"
+                    : "Сеанс",
+        );
+      const body = el(
+        "div",
+        "body",
+        b.text ||
+          (type === "log_request" ? (b.service || "Разрешённый сервис") + " · " + b.minutes + " мин" : ""),
+      );
+      if (type === "user" || type === "assistant") {
+        const stamp = el("time", "stamp");
+        const date = new Date(e.ts * 1000);
+        if (e.ts && Number.isFinite(date.getTime())) {
+          stamp.dateTime = date.toISOString();
+          const day = date.toDateString() === new Date().toDateString()
+            ? "Сегодня" : date.toLocaleDateString("ru", { day: "numeric", month: "short" });
+          stamp.textContent = day + ", " + timeLabel(e.ts);
+        }
+        const avatar = el("span", "avatar");
+        avatar.append(icon(type === "user" ? "person" : "chevron.left.forwardslash.chevron.right"));
+        n.append(avatar);
+        if (type === "assistant") {
+          who.append(stamp);
+          n.append(who, body);
+        } else {
+          n.setAttribute("aria-label", "Твоё сообщение");
+          n.append(body, stamp);
+        }
+      } else n.append(who, body);
+      area.append(n);
+      previous = { kind: e.kind, turn: b.turn, node: body };
+    }
+    if (!shown.length)
+      area.append(
+        el(
+          "div",
+          "empty",
+          task.status === "open"
+            ? "Выбери агента и отправь первое сообщение."
+            : "В этом сеансе нет сообщений.",
+        ),
+      );
+    if (near || es.length < 4) thread.scrollTop = thread.scrollHeight;
+  }
+  $("#chatReview").hidden = !review && !(task.status === "open" && task.phase === "ready" &&
+    es.some((e) => e.kind === "end" || e.kind === "delta"));
+  const box = $("#permissions"),
+    p = task.permission;
+  box.hidden = !p;
+  if (p) {
+    box.replaceChildren(el("strong", "", "Разрешить " + p.title + "?"), el("pre", "", p.details));
+    for (const yes of [false, true]) {
+      const b = el("button", yes ? "primary" : "outline", yes ? "Разрешить один раз" : "Отклонить");
+      b.onclick = action(async () => {
+        await call("permit", { id, request: p.id, allow: yes });
+        box.hidden = true;
+      });
+      box.append(b);
+    }
+  }
+}
+function setTab(t, path = null) {
+  tab = t;
+  $$(".tab").forEach((x) => {
+    const active = x.dataset.tab === t;
+    x.classList.toggle("on", active);
+    x.setAttribute("aria-pressed", String(active));
+  });
+  for (const k of ["chat", "review", "logs"]) $("#" + k).hidden = k !== t;
+  $("#quotaBtn").hidden = t !== "chat";
+  $("#sessionActions").open = false;
+  if (t === "review" && review?.files.length && (path || !focusFile)) {
+    showFile(path || review.files[0].path).catch((e) => note(e.message));
+  } else if (t === "review" && task?.review && !review) loadChanges(false).catch((e) => note(e.message));
+}
+$$(".tab").forEach((b) => (b.onclick = () => setTab(b.dataset.tab)));
+document.addEventListener("click", (e) => {
+  if (!e.target.closest("#sessionActions")) $("#sessionActions").open = false;
+});
+document.addEventListener("keydown", (e) => {
+  if (e.key === "Escape" && $("#sessionActions").open) {
+    $("#sessionActions").open = false;
+    $("#sessionActions summary").focus();
+  }
+});
+async function pick() {
+  const p = await call("pick");
+  if (!p) return;
+  picking = p;
+  picked = new Set(p.files.filter((f) => f.selected).map((f) => f.path));
+  $("#pickTitle").textContent = p.name;
+  $("#pickPath").textContent = p.path + " · отметь файлы для рабочей копии";
+  $("#pickFilter").value = "";
+  drawPick();
+  $("#picker").showModal();
+}
+function visiblePick() {
+  const q = $("#pickFilter").value.toLowerCase();
+  return picking.files.filter((f) => f.path.toLowerCase().includes(q));
+}
+let pickCap = 350;
+function drawPick() {
+  if (!picking) return;
+  const data = visiblePick(),
+    box = $("#pickFiles");
+  box.replaceChildren();
+  for (const f of data.slice(0, pickCap)) {
+    const l = el("label", "pickrow"),
+      c = el("input");
+    c.type = "checkbox";
+    c.checked = picked.has(f.path);
+    c.onchange = () => {
+      if (c.checked) picked.add(f.path);
+      else picked.delete(f.path);
+      pickCount();
+    };
+    l.append(c, el("span", "", f.path), el("small", "", fmt(f.size)));
+    box.append(l);
+  }
+  if (data.length > pickCap) {
+    const b = el("button", "more", "Показать ещё");
+    b.onclick = () => {
+      pickCap += 350;
+      drawPick();
+    };
+    box.append(b);
+  }
+  pickCount();
+}
+function pickCount() {
+  const size = picking.files.reduce((s, f) => s + (picked.has(f.path) ? f.size : 0), 0);
+  $("#pickCount").textContent = picked.size + " файлов · " + fmt(size);
+  $("#start").disabled = !picked.size || size > 240 * 1024 * 1024;
+}
+$("#new").onclick = $("#homeNew").onclick = action(() => serverName ? pick() : openSetup());
+$("#newChat").onclick = action(async () => {
+  if (!id) return;
+  note("Открываю новый чат…");
+  const r = await call("new-chat", { id });
+  await refresh();
+  await openTask(r.id);
+  note(r.warning || "");
+  $("#prompt").focus();
+});
+$("#dismiss").onclick = () => $("#picker").close();
+$("#pickFilter").oninput = () => {
+  pickCap = 350;
+  drawPick();
+};
+$("#pickAll").onclick = () => {
+  visiblePick().forEach((x) => picked.add(x.path));
+  drawPick();
+};
+$("#pickNone").onclick = () => {
+  visiblePick().forEach((x) => picked.delete(x.path));
+  drawPick();
+};
+$("#start").onclick = action(async () => {
+  const v = picking;
+  $("#picker").close();
+  note("Отправляю выбранные файлы…");
+  const r = await call("create", { token: v.token, files: Array.from(picked) });
+  await refresh();
+  await openTask(r.id);
+  note(r.warning || "");
+});
+$("#vnc").onclick = action(async () => {
+  await call("vnc");
+});
+async function openDesktop(target) {
+  await call("desktop", { target });
+  await call("vnc");
+}
+$("#flow").onclick = action(() => openDesktop("flow"));
+$("#send").onclick = action(async () => {
+  if (!task) return;
+  if (task.status === "upload") {
+    await call("retry", { id });
+    await refresh();
+    return openTask(id);
+  }
+  const t = $("#prompt").value.trim();
+  if (!t) { $("#prompt").focus(); return; }
+  const agent = $("#agent").value;
+  const r = await call("send", { id, text: t, agent, model: modelSelections.get(id + "/" + agent) || "", messageId: uuid() });
+  $("#prompt").value = "";
+  sizePrompt();
+  if (r.queued) update(await call("view", { id, after: lastSeq(id) }));
+  if (r.queued) note("Сообщение в очереди на Mac. Оно отправится после восстановления SSH.");
+  await tick();
+});
+function sizePrompt() {
+  const prompt = $("#prompt");
+  prompt.style.height = "auto";
+  prompt.style.height = Math.min(prompt.scrollHeight, 100) + "px";
+}
+$("#prompt").oninput = sizePrompt;
+$("#prompt").onkeydown = (e) => {
+  if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) {
+    e.preventDefault();
+    $("#send").click();
+  }
+};
+$("#stop").onclick = action(async () => {
+  const r = await call("cancel", { id });
+  if (r.localOnly) note("Сообщение снято из локальной очереди. Остановка на VPS пока не подтверждена.");
+  await tick();
+});
+$("#finish").onclick = action(async () => {
+  $("#sessionActions").open = false;
+  try {
+    await call("finish", { id });
+  } catch (e) {
+    if (e.message !== "Отменено") $("#discard").hidden = false;
+    throw e;
+  }
+  await refresh();
+  await openTask(id);
+  setTab("review");
+  note("Результат сохранён на Mac. Временная копия на VPS закрыта.");
+});
+$("#discard").onclick = action(async () => {
+  $("#sessionActions").open = false;
+  await call("discard", { id });
+  await refresh();
+  await openTask(id);
+  note("Рабочая копия на VPS удалена.");
+});
+function quotaInfo(q) {
+  if (!q) return "Claude Code · данные появятся после ответа агента";
+  if (q.five_hour || q.seven_day) {
+    return ["five_hour", "seven_day"]
+      .filter((k) => q[k])
+      .map(
+        (k) =>
+          (k === "five_hour" ? "Claude · 5 часов" : "Claude · 7 дней") +
+          " · использовано " +
+          (q[k].used_percentage ?? "—") +
+          "%" +
+          (q[k].resets_at ? " · сброс " + new Date(q[k].resets_at * 1000).toLocaleString("ru") : ""),
+      )
+      .join("\n");
+  }
+  return (
+    "Claude · " +
+    (q.rateLimitType || "лимит") +
+    " · " +
+    (q.status || "обновлено") +
+    (typeof q.utilization === "number" ? " · " + Math.round(q.utilization * 100) + "%" : "") +
+    (q.resetsAt ? " · сброс " + new Date(q.resetsAt * 1000).toLocaleString("ru") : "")
+  );
+}
+function formatAgy(value) {
+  const rows = [];
+  function walk(node, label, depth) {
+    if (!node || typeof node !== "object" || depth > 8) return;
+    if (Array.isArray(node)) {
+      node.forEach((v) => walk(v, label, depth + 1));
+      return;
+    }
+    const name = node.displayName || node.display_name || node.label || node.model || node.name || label;
+    const fields = Object.entries(node),
+      remaining = fields.find(
+        ([k, v]) =>
+          typeof v === "number" && /remaining.?fraction|remaining.?percent|percent.?remaining/i.test(k),
+      );
+    if (remaining) {
+      const [k, v] = remaining,
+        pct = /fraction/i.test(k) ? Math.round(v * 100) : Math.round(v);
+      const reset = node.resetTime || node.reset_time || node.resetsAt || node.resetAt;
+      const date = reset ? new Date(typeof reset === "number" && reset < 1e12 ? reset * 1000 : reset) : null;
+      rows.push(
+        String(name || "Квота") +
+          " · осталось " +
+          pct +
+          "%" +
+          (date && !isNaN(date) ? " · сброс " + date.toLocaleString("ru") : ""),
+      );
+    }
+    for (const [k, v] of fields)
+      if (v && typeof v === "object") walk(v, typeof name === "string" && name ? name : k, depth + 1);
+  }
+  walk(value, "", 0);
+  return rows.length ? rows.join("\n") : JSON.stringify(value, null, 2).slice(0, 3500);
+}
+function renderQuota() {
+  if (!serverName) {
+    $$(".quotaDetails").forEach((box) => box.textContent = "Для запроса лимитов подключи VPS.");
+    $$(".loginActions").forEach((box) => box.replaceChildren());
+    return;
+  }
+  let rows = [];
+  rows.push(
+    lastLimits?.claudeLogin === false
+      ? "Claude Code · для входа выполни claude auth login на VPS"
+      : quotaInfo(task?.quota || lastLimits?.claudeQuota),
+  );
+  if (lastLimits?.agy) {
+    const v = lastLimits.agy;
+    rows.push("Antigravity\n" + formatAgy(v));
+  } else rows.push(lastLimits?.agyError || "Antigravity · обнови квоту");
+  for (const box of $$(".loginActions")) {
+    box.replaceChildren();
+    for (const [target, label, show] of [
+      ["claude-login", "Войти в Claude Code на VPS", lastLimits?.claudeLogin === false],
+      ["agy-login", "Войти в Antigravity на VPS", !!lastLimits?.agyError],
+    ])
+      if (show) {
+        const b = el("button", "link", label);
+        b.onclick = action(() => openDesktop(target));
+        box.append(b);
+      }
+  }
+  if (lastLimits?.at) rows.push("Обновлено " + timeLabel(lastLimits.at));
+  $$(".quotaDetails").forEach((n) => (n.textContent = rows.join("\n")));
+  $("#quotaBtn").textContent = task?.quota?.five_hour
+    ? "5 ч · " + task.quota.five_hour.used_percentage + "% использовано"
+    : "Лимиты";
+}
+$$(".limits").forEach(
+  (b) =>
+    (b.onclick = action(async () => {
+      lastLimits = await call("limits");
+      lastLimits.at = Date.now() / 1000;
+      renderQuota();
+    })),
+);
+$("#quotaBtn").onclick = () => {
+  $("#chatQuota").hidden = !$("#chatQuota").hidden;
+  $("#quotaBtn").setAttribute("aria-expanded", String(!$("#chatQuota").hidden));
+};
+function renderChatFiles() {
+  const files = review?.files || [], badge = $("#changeBadge"), list = $("#chatFiles");
+  badge.textContent = String(files.length);
+  badge.hidden = !files.length;
+  list.replaceChildren();
+  if (!review) return;
+  $("#chatReview").hidden = false;
+  $("#snapshotCaption").hidden = !files.length;
+  list.setAttribute("aria-label", "Файлы последнего снимка");
+  if (!files.length) {
+    list.append(el("small", "snapshotNote", "В последнем снимке нет изменений."));
+    return;
+  }
+  for (const f of files.slice(0, 3)) {
+    const b = el("button", "chatFile");
+    const change = { add: "Добавлен", delete: "Удалён", edit: "Изменён" }[f.kind] || "Изменён";
+    b.append(icon("doc"), el("span", "fileName", f.path),
+      el("span", "changeKind", { add: "+", delete: "−", edit: "+ −" }[f.kind] || ""));
+    b.title = change + " · " + f.path + " · последний снимок";
+    b.setAttribute("aria-label", change + " · " + f.path + ". Открыть сравнение");
+    b.onclick = () => setTab("review", f.path);
+    list.append(b);
+  }
+  if (files.length > 3) {
+    const more = el("button", "extraFiles", "Ещё файлов · " + (files.length - 3));
+    more.onclick = () => setTab("review");
+    list.append(more);
+  }
+}
+$("#reviewFromChat").onclick = action(async () => {
+  const canCapture = task?.status === "open" && task.phase === "ready" && !task.outbox;
+  if (canCapture && !selection.size && (!review || (network !== false && snapshotSeq !== lastSeq(id)))) {
+    const button = $("#reviewFromChat");
+    button.disabled = true;
+    button.textContent = "Получаю изменения…";
+    try { await loadChanges(true); }
+    catch (e) {
+      if (!review) throw e;
+      note("Открыт сохранённый снимок. Обновить его не удалось. " + e.message);
+    } finally {
+      button.disabled = false;
+      button.textContent = "Проверить изменения";
+    }
+  }
+  setTab("review");
+});
+let reviewRequest = 0;
+async function loadChanges(fresh) {
+  const sid = id, request = ++reviewRequest, seq = lastSeq(id);
+  const r = await call(fresh ? "snapshot" : "changes", { id: sid });
+  if (id !== sid || request !== reviewRequest) return;
+  const changed = !review || review.rev !== r.rev;
+  if (changed) {
+    focusFile = null;
+    selection.clear();
+  } else {
+    const available = new Set(r.files.filter((f) => f.status === "available").map((f) => f.path));
+    for (const path of selection.keys()) if (!available.has(path)) selection.delete(path);
+  }
+  review = r;
+  if (fresh) snapshotSeq = seq;
+  drawFiles();
+  renderChatFiles();
+  $("#diffpane").replaceChildren(
+    el(
+      "div",
+      "empty",
+      r.files.length ? "Выбери файл для сравнения." : "Снимок совпадает с исходным проектом.",
+    ),
+  );
+  if (tab === "review" && r.files.length) await showFile(focusFile || r.files[0].path);
+}
+$("#capture").onclick = action(() => loadChanges(true));
+$("#filter").oninput = drawFiles;
+function drawFiles() {
+  const list = $("#changedFiles");
+  list.replaceChildren();
+  const files = review?.files || [];
+  $("#reviewCount").textContent = review ? files.length + " изменённых файлов" : "";
+  let q = $("#filter").value.toLowerCase();
+  for (const group of ["Код", "Тесты", "Сгенерированные"]) {
+    const fs = files.filter((f) => f.group === group && f.path.toLowerCase().includes(q));
+    if (!fs.length) continue;
+    const section = el("details");
+    section.open = group !== "Сгенерированные" || !!q;
+    section.append(el("summary", "group", group + " · " + fs.length));
+    for (const f of fs) {
+      const row = el("div", "file" + (focusFile === f.path ? " sel" : "")),
+        ck = el("input");
+      ck.type = "checkbox";
+      ck.checked = selection.has(f.path);
+      ck.indeterminate = Array.isArray(selection.get(f.path));
+      ck.disabled = f.status !== "available";
+      ck.title = "Принять весь файл";
+      ck.setAttribute("aria-label", "Принять весь файл " + f.path);
+      ck.onchange = () => {
+        if (ck.checked) selection.set(f.path, null);
+        else selection.delete(f.path);
+        drawFiles();
+        if (focusFile === f.path) showFile(f.path).catch((e) => note(e.message));
+      };
+      const b = el("button", "", f.path);
+      b.title = f.path;
+      b.onclick = action(() => showFile(f.path));
+      row.append(
+        ck,
+        el(
+          "span",
+          "kind",
+          f.status === "conflict"
+            ? "⚠"
+            : f.status === "done"
+              ? "✓"
+              : { add: "+", delete: "−", edit: "~" }[f.kind],
+        ),
+        b,
+      );
+      section.append(row);
+    }
+    list.append(section);
+  }
+  const applying = selection.size > 0;
+  $("#apply").disabled = !applying;
+  $("#apply").className = applying ? "primary" : "outline";
+  $("#capture").className = applying ? "outline" : "primary";
+  $("#apply").textContent = applying ? "Применить на Mac · " + selection.size : "Применить на Mac";
+}
+async function showFile(n) {
+  const sid = id, revision = review?.rev;
+  focusFile = n;
+  drawFiles();
+  const d = await call("detail", { id: sid, path: n });
+  if (id !== sid || focusFile !== n || review?.rev !== revision) return;
+  const pane = $("#diffpane"),
+    f = review.files.find((f) => f.path === n);
+  pane.replaceChildren(el("div", "diffhead", n));
+  if (f.status === "conflict")
+    pane.append(
+      el(
+        "div",
+        "scrollnote conflict",
+        review.rootAvailable === false
+          ? "Исходная папка на Mac недоступна. Сравнение сохранено."
+          : "Конфликт. Файл на Mac изменён после создания или принятия снимка. Автоприменение заблокировано.",
+      ),
+    );
+  if (f.status === "done") pane.append(el("div", "scrollnote", "Эти изменения уже есть на Mac."));
+  if (d.modeChanged) pane.append(el("div", "scrollnote", "Изменился признак исполняемого файла."));
+  if (d.binary) {
+    pane.append(el("div", "scrollnote", "Двоичный или крупный файл. Приёмка возможна целиком."));
+    for (const [label, v] of [
+      ["Было", d.before],
+      ["Стало", d.after],
+    ])
+      if (v) pane.append(el("div", "scrollnote", label + " · " + fmt(v[2]) + " · SHA-256 " + v[0]));
+    return;
+  }
+  if (!d.hunks.length) pane.append(el("div", "scrollnote", "Изменились свойства или наличие пустого файла."));
+  const fragments = document.createDocumentFragment();
+  d.hunks.forEach((h, idx) => {
+    const section = el("details", "hunkgroup"),
+      head = el("summary", "hunkhead");
+    section.open = idx < 8;
+    if (d.partial && f.status === "available") {
+      const ck = el("input");
+      ck.type = "checkbox";
+      ck.setAttribute("aria-label", "Принять фрагмент " + (idx + 1));
+      ck.checked = selection.has(n) && (selection.get(n) === null || selection.get(n).includes(idx));
+      ck.onclick = (e) => e.stopPropagation();
+      ck.onchange = () => {
+        const set = new Set(selection.get(n) === null ? d.hunks.map((_, i) => i) : selection.get(n) || []);
+        ck.checked ? set.add(idx) : set.delete(idx);
+        if (set.size) selection.set(n, [...set]);
+        else selection.delete(n);
+        drawFiles();
+      };
+      head.append(ck);
+    }
+    const plus = h.lines.filter((l) => l[0] === "+").length,
+      minus = h.lines.filter((l) => l[0] === "-").length;
+    head.append(
+      el("strong", "", h.at + " · фрагмент " + (idx + 1)),
+      el("span", "", "+" + plus + "  −" + minus),
+    );
+    section.append(head);
+    let rendered = false;
+    function populate() {
+      if (rendered || !section.open) return;
+      rendered = true;
+      const body = el("div");
+      let a = h.oldStart || 1,
+        b = h.newStart || 1;
+      const numbers = h.lines.map((l) => [l[0] === "+" ? "" : a++, l[0] === "-" ? "" : b++]);
+      function chunk(from, to) {
+        const frag = document.createDocumentFragment();
+        for (let i = from; i < to; i++) {
+          const l = h.lines[i],
+            line = el("div", "code " + (l[0] === "+" ? "plus" : l[0] === "-" ? "minus" : ""));
+          line.append(
+            el("span", "num", numbers[i][0]),
+            el("span", "num", numbers[i][1]),
+            document.createTextNode(l),
+          );
+          frag.append(line);
+        }
+        return frag;
+      }
+      let start = 0;
+      while (start < h.lines.length) {
+        let end = start + 1;
+        while (end < h.lines.length && h.lines[end][0] === h.lines[start][0]) end++;
+        if (end - start <= 100) body.append(chunk(start, end));
+        else {
+          let shown = start + 36;
+          const tail = end - 3;
+          body.append(chunk(start, shown));
+          const more = el("button", "more", "Показать ещё строки · " + (tail - shown));
+          more.onclick = () => {
+            const next = Math.min(shown + 250, tail);
+            more.before(chunk(shown, next));
+            shown = next;
+            if (shown === tail) more.remove();
+            else more.textContent = "Показать ещё строки · " + (tail - shown);
+          };
+          body.append(more, chunk(tail, end));
+        }
+        start = end;
+      }
+      section.append(body);
+    }
+    section.ontoggle = populate;
+    populate();
+    fragments.append(section);
+  });
+  pane.append(fragments);
+}
+$("#apply").onclick = action(async () => {
+  const r = await call("apply", { id, rev: review.rev, files: Object.fromEntries(selection) });
+  review = r;
+  selection.clear();
+  drawFiles();
+  renderChatFiles();
+  if (focusFile) await showFile(focusFile);
+  note("Выбранные изменения применены на Mac.");
+});
+function renderGrant() {
+  const g = task?.grant,
+    active = g && g.end > Date.now() / 1000;
+  $("#grantState").textContent = active
+    ? g.service + " · до " + timeLabel(g.end) + " · " + g.calls + "/10 запросов · " + g.lines + "/300 строк"
+    : "Доступ закрыт";
+  $("#revoke").disabled = !active;
+  const box = $("#audit");
+  box.replaceChildren();
+  for (const e of task?.audit || []) box.append(el("div", "", timeLabel(e.ts) + " · " + e.note));
+  if (!box.childNodes.length) box.append(el("div", "empty", "Запросов ещё не было."));
+}
+$("#grant").onclick = action(async () => {
+  await call("grant", { id, service: $("#logService").value, tool: $("#logTool").value });
+  update(await call("view", { id, after: lastSeq(id) }));
+});
+$("#revoke").onclick = action(async () => {
+  await call("revoke", { id });
+  update(await call("view", { id, after: lastSeq(id) }));
+});
+$("#checkMcp").onclick = action(async () => {
+  const r = await call("mcp");
+  const dat = $("#serviceNames");
+  dat.replaceChildren(
+    ...r.services.map((s) => {
+      const o = el("option");
+      o.value = s;
+      return o;
+    }),
+  );
+  note("MCP на Mac доступен · " + r.available.join(", "));
+});
+function lastSeq(sid) {
+  const ar = history.get(sid) || [];
+  return ar.length ? ar[ar.length - 1].seq : 0;
+}
+async function tick() {
+  if (isTick || !all.length) return;
+  isTick = true;
+  try {
+    const jobs = all.filter((x) => x.status === "open").sort((a, b) => (b.id === id) - (a.id === id));
+    for (const j of jobs) {
+      try {
+        const v = await call("tick", { id: j.id, after: lastSeq(j.id) });
+        conn(true);
+        update(v);
+      } catch (e) {
+        if (e.message.includes("Сеанс на VPS отсутствует")) {
+          if (id === j.id) note(e.message);
+        } else {
+          conn(false);
+          break;
+        }
+      }
+    }
+  } finally {
+    isTick = false;
+  }
+}
+async function init() {
+  enableLegacyDialogs();
+  bindSetup();
+  bindDownloads();
+  await refresh();
+  $("#home").hidden = false;
+  if (all.length) await openTask(all[0].id);
+  renderQuota();
+  tick();
+  const quotas = () =>
+    serverName && call("limits")
+      .then((v) => {
+        lastLimits = { ...v, at: Date.now() / 1000 };
+        renderQuota();
+        conn(true);
+      })
+      .catch(() => conn(false));
+  quotas();
+  if (!serverName && !all.length) await openSetup();
+  setInterval(() => {
+    if (!actionBusy) quotas();
+  }, 300000);
+  setInterval(() => {
+    if (!actionBusy) tick();
+  }, 3500);
+}
+init()
+  .then(() => {
+    document.body.dataset.ready = "yes";
+  })
+  .catch((e) => note(e.message));

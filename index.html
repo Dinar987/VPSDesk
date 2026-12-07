@@ -1,0 +1,216 @@
+<!doctype html>
+<html lang="ru">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width,initial-scale=1" />
+    <meta
+      http-equiv="Content-Security-Policy"
+      content="default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'"
+    />
+    <title>VPS Desk</title>
+    <link rel="stylesheet" href="style.css" />
+  </head>
+  <body>
+    <div class="shell">
+      <aside>
+        <div class="brand"><img class="brandmark" src="brand.png" alt="" />VPS Desk</div>
+        <button id="new" class="new"><img class="icon" src="icons/plus.png" alt="" />Новый проект</button>
+        <nav id="sideNav" aria-label="Проекты и сеансы" hidden>
+          <h2 class="side-label">Проекты</h2>
+          <div id="projects"></div>
+          <div class="chatListHeader">
+            <h2 class="side-label">Чаты</h2>
+            <button id="newChat" class="link" title="Открыть ещё один чат выбранного проекта"><img class="icon" src="icons/plus.png" alt="" />Новый чат</button>
+          </div>
+          <div id="sessions"></div>
+        </nav>
+        <div class="sidefoot">
+          <div class="connection"><img class="icon" src="icons/desktopcomputer.png" alt="" />
+            <div><span id="conn">Подключение</span><small id="connectionText">Подключение по ключу</small></div>
+          </div>
+          <button id="serverSetup" class="sideAction" title="Настроить VPS"><img class="icon" src="icons/gearshape.png" alt="" />Настройки</button>
+        </div>
+      </aside>
+      <main>
+        <header>
+          <div class="breadcrumbs"><span id="location">Проекты</span><span id="crumbSession" hidden>
+            <img class="icon" src="icons/chevron.right.png" alt="" />Сеанс</span></div>
+          <div class="headerActions">
+            <button id="flow" class="link">Google Flow <img class="icon mini" src="icons/arrow.up.right.png" alt="" /></button>
+            <button id="downloads" class="link" disabled><img class="icon" src="icons/arrow.down.to.line.png" alt="" />Загрузки VPS</button>
+            <button id="vnc" class="outline"><img class="icon" src="icons/desktopcomputer.png" alt="" />Экран VPS</button>
+          </div>
+        </header>
+        <div id="notice" role="status" hidden></div>
+        <section id="home">
+          <div class="homehero">
+            <img class="hero-icon" src="brand.png" alt="" />
+            <h2>Открыть проект с Mac</h2>
+            <p>
+              Выбери папку и файлы для рабочей копии на VPS. Изменения агента можно будет проверить и принять
+              здесь.
+            </p>
+            <button id="homeNew" class="primary">Выбрать папку…</button>
+          </div>
+          <div class="quotabox">
+            <div class="row">
+              <h3>Лимиты агентов</h3>
+              <button class="link limits">Обновить</button>
+            </div>
+            <div class="quotaDetails">Получаю данные от CLI…</div>
+            <div class="loginActions"></div>
+          </div>
+        </section>
+        <section id="workspace" hidden>
+          <div class="tabs">
+            <button class="tab on" data-tab="chat" aria-controls="chat" aria-pressed="true">Чат</button>
+            <button class="tab" data-tab="review" aria-controls="review" aria-pressed="false">Изменения <span id="changeBadge" hidden></span></button>
+            <button class="tab" data-tab="logs" aria-controls="logs" aria-pressed="false">Логи</button>
+            <div class="sessionTools">
+              <span id="phase" class="state"></span>
+              <button id="quotaBtn" class="link" aria-controls="chatQuota" aria-expanded="false">Лимиты</button>
+              <details id="sessionActions">
+                <summary title="Действия с сеансом" aria-label="Действия с сеансом"><img class="icon" src="icons/ellipsis.png" alt="" /></summary>
+                <div class="actionMenu"><button id="finish">Завершить сеанс</button><button id="discard" hidden>Отбросить копию VPS</button></div>
+              </details>
+            </div>
+          </div>
+          <div id="chat" class="panel">
+            <div id="chatQuota" class="quotabox" hidden>
+              <div class="row">
+                <h3>Лимиты агентов</h3>
+                <button class="link limits">Обновить</button>
+              </div>
+              <div class="quotaDetails"></div>
+              <div class="loginActions"></div>
+            </div>
+            <div id="chatThread" role="region" aria-label="История сеанса" tabindex="0">
+              <h1 id="projectTitle">Новый сеанс</h1>
+              <div id="messages"></div>
+              <div id="chatReview" hidden>
+                <small id="snapshotCaption" hidden>Последний полученный снимок</small>
+                <div id="chatFiles"></div>
+                <button id="reviewFromChat" class="primary">Проверить изменения</button>
+              </div>
+            </div>
+            <div id="permissions" hidden></div>
+            <div class="composer">
+              <textarea id="prompt" rows="1" placeholder="Сообщение агенту…" aria-label="Сообщение агенту" title="Отправить — ⌘ Enter"></textarea>
+              <select id="agent" aria-label="Агент" title="У каждого агента своя история разговора">
+                <option value="claude">Claude Code</option><option value="agy">Antigravity</option>
+              </select>
+              <select id="model" aria-label="Модель" title="Модель для следующего сообщения">
+                <option value="">Модель сеанса</option>
+              </select>
+              <button id="stop" class="outline" hidden>Остановить</button>
+              <button id="send" class="primary" aria-label="Отправить сообщение" title="Отправить (⌘ Enter)"><img class="icon" src="icons/paperplane.png" alt="" /><span id="sendLabel" hidden>Повторить отправку</span></button>
+            </div>
+          </div>
+          <div id="review" class="panel" hidden>
+            <div class="toolbar">
+              <button id="capture" class="primary">Получить изменения</button
+              ><button id="apply" class="outline" disabled>Применить на Mac</button
+              ><span id="reviewCount"></span>
+            </div>
+            <div class="split">
+              <div class="filepane">
+                <input id="filter" type="search" placeholder="Фильтр файлов" />
+                <div id="changedFiles"></div>
+              </div>
+              <div id="diffpane"><div class="empty">Выбери файл, чтобы увидеть сравнение.</div></div>
+            </div>
+          </div>
+          <div id="logs" class="panel" hidden>
+            <div class="logcard">
+              <div class="row">
+                <h2>Доступ к логам</h2>
+                <span class="badge">Через Mac</span>
+              </div>
+              <p>
+                Логи выбранного сервиса получит агент на VPS. Перед передачей твой MCP должен удалить из логов секреты и персональные данные.
+              </p>
+              <label
+                >Сервис <input id="logService" list="serviceNames" placeholder="Имя сервиса в MCP" /><datalist
+                  id="serviceNames"
+                ></datalist></label
+              ><label
+                >Источник
+                <select id="logTool">
+                  <option value="loki_tail_logs">История Loki</option>
+                  <option value="tail_logs">Журнал контейнера</option>
+                </select></label
+              >
+              <div class="rules">1 час доступа · период до 15 минут · до 10 запросов и 300 строк</div>
+              <div class="actions">
+                <button id="grant" class="primary">Разрешить для задачи</button
+                ><button id="revoke" class="outline">Отозвать</button
+                ><button id="checkMcp" class="link">Проверить MCP</button>
+              </div>
+              <div id="grantState"></div>
+            </div>
+            <h3>История запросов</h3>
+            <div id="audit"></div>
+          </div>
+        </section>
+      </main>
+    </div>
+    <dialog id="picker" aria-labelledby="pickTitle">
+      <div class="dialogtitle">
+        <div>
+          <div class="eyebrow">Новый сеанс</div>
+          <h2 id="pickTitle">Файлы проекта</h2>
+        </div>
+        <button id="dismiss" class="x" aria-label="Закрыть">×</button>
+      </div>
+      <p id="pickPath"></p>
+      <div class="pickbar">
+        <input id="pickFilter" type="search" placeholder="Найти файл" /><button id="pickAll" class="link">
+          Выбрать видимые</button
+        ><button id="pickNone" class="link">Снять выбор</button>
+      </div>
+      <div id="pickFiles"></div>
+      <div class="row">
+        <span id="pickCount"></span><button id="start" class="primary">Создать копию на VPS</button>
+      </div>
+    </dialog>
+    <dialog id="downloadsDialog" aria-labelledby="downloadsTitle">
+      <div class="dialogtitle"><h2 id="downloadsTitle">Загрузки VPS</h2><button id="downloadsClose" class="x" aria-label="Закрыть">×</button></div>
+      <div class="row downloadToolbar"><span>Файлы из папки загрузок Firefox</span><button id="downloadsRefresh" class="link">Обновить</button></div>
+      <div id="downloadRows" aria-label="Файлы на VPS"></div>
+      <div id="downloadProgress" hidden><label for="downloadMeter" id="downloadCurrent"></label><progress id="downloadMeter" max="1" value="0"></progress></div>
+      <p id="downloadStatus" role="status" aria-live="polite"></p>
+      <div class="row downloadFooter">
+        <div><small>Папка на Mac</small><span>Загрузки / VPS Desk</span></div>
+        <button id="downloadsFinder" class="link">Открыть в Finder</button>
+        <button id="downloadsSave" class="primary" disabled>Скачать на Mac</button>
+      </div>
+    </dialog>
+    <dialog id="setup" aria-labelledby="setupTitle">
+      <div class="dialogtitle"><h2 id="setupTitle">Настроить VPS</h2><button id="setupClose" class="x" aria-label="Закрыть">×</button></div>
+      <section id="clipboardSettings" hidden>
+        <h3 id="clipboardServer"></h3>
+        <button id="clipboardEnable" class="outline">Включить ⌘C и ⌘V</button>
+        <p>Для английской и русской раскладок в TigerVNC. В XFCE эти сочетания также займут Alt+C и Alt+V.</p>
+        <p id="clipboardFeedback" role="status" aria-live="polite"></p>
+      </section>
+      <p>Для отдельного VPS с Ubuntu Server 24.04 или 26.04 LTS. Понадобится первый вход под root или пользователем с sudo.</p>
+      <div class="setupFields">
+        <label>IP или имя сервера<input id="setupHost" placeholder="vps.example.com" spellcheck="false" /></label>
+        <label>Порт SSH<input id="setupPort" type="number" min="1" max="65535" value="22" /></label>
+        <label>Пользователь<input id="setupLogin" value="root" spellcheck="false" /></label>
+      </div>
+      <div class="setupKey"><button id="setupKey" class="link">Выбрать исходный SSH-ключ…</button><span id="setupKeyName">Пароль или стандартный SSH-ключ</span></div>
+      <button id="setupScan" class="outline">Проверить SSH</button>
+      <div id="setupTrust" hidden><p>Сверь отпечаток ключа в консоли хостера. Команда для просмотра</p>
+        <code>ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub</code><strong id="setupFingerprint"></strong>
+        <label><input id="setupConfirm" type="checkbox" /> Отпечаток совпадает</label>
+      </div>
+      <p>Мастер установит Claude Code, Antigravity, Firefox и закрытый рабочий стол с поддержкой ⌘C и ⌘V. После проверки нового SSH-ключа он отключит вход по паролю и под root. Пароли вводятся в отдельном окне Terminal.</p>
+      <button id="setupInstall" class="primary" disabled>Настроить сервер</button>
+      <div id="setupFeedback" role="status" aria-live="polite"></div><ol id="setupSteps"></ol>
+    </dialog>
+    <script src="setup-ui.js"></script>
+    <script src="downloads-ui.js"></script>
+    <script src="ui.js"></script>
+  </body>
+</html>
