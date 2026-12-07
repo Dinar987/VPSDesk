@@ -12,6 +12,12 @@ VPS Desk 是一款 macOS 应用，让你在自己的 VPS 上使用 Claude Code �
 - 一台专用 VPS，运行 Ubuntu Server 24.04 或 26.04 LTS，使用 systemd。首次通过 SSH 连接时，需要以 root 或拥有 sudo 权限的用户身份登录。设置向导按一台 VPS 由一人使用的场景设计。每个聊天都有独立的工作目录，但智能体进程共用一个系统账户。
 - 你要使用的智能体服务的账户。如果需要打开远程桌面并在其中登录账户，请在 Mac 上安装 TigerVNC Viewer。
 
+## 下载应用
+
+[下载适用于 Apple 芯片和 Intel 处理器的 ZIP 压缩包](https://github.com/Dinar987/VPSDesk/releases/latest/download/VPSDesk-macOS-universal.zip)。解压后，将 **VPS Desk.app** 移到“应用程序”文件夹。如果是更新，请按 **⌘Q** 退出旧版，再重新打开应用。校验值见[发布页面](https://github.com/Dinar987/VPSDesk/releases/latest)。
+
+它没有 Developer ID 签名，也未经 Apple 公证，因此 Gatekeeper 可能会阻止首次启动。
+
 ## 构建和启动
 
 构建需要 Xcode 命令行工具，以及分别适用于两种 Mac 架构的 Python 3.12。请在仓库根目录运行以下命令。第一条命令使用 `uv` 下载这两个 Python 版本。
@@ -22,7 +28,7 @@ uv python install --no-bin cpython-3.12-macos-aarch64-none cpython-3.12-macos-x8
 open "build/VPS Desk.app"
 ```
 
-脚本会构建一个内置 Python 的通用 macOS 应用，并在本地进行 ad hoc 签名。1.5.1 版没有 Developer ID 签名，也未经 Apple 公证。
+脚本会构建一个内置 Python 的通用 macOS 应用，并在本地进行 ad hoc 签名。
 
 ## 首次使用
 

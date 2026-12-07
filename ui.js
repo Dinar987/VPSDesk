@@ -161,6 +161,7 @@ async function refresh() {
   $("#vnc").disabled = $("#flow").disabled = $("#downloads").disabled = !serverName;
   $$(".limits").forEach((b) => b.disabled = !serverName);
   drawSide();
+  return home.lastChat;
 }
 const sessionDate = (s) => new Date(s.created * 1000).toLocaleString("ru", {
   day: "numeric", month: "short", hour: "2-digit", minute: "2-digit",
@@ -201,11 +202,11 @@ function drawSide() {
   }
 }
 async function openTask(sid) {
-  if (id) drafts.set(id, { text: $("#prompt").value, agent: $("#agent").value });
+  if (id) drafts.set(id, $("#prompt").value);
   id = sid;
-  const draft = drafts.get(sid);
-  $("#prompt").value = draft?.text || "";
-  $("#agent").value = draft?.agent || "claude";
+  const current = all.find((s) => s.id === sid);
+  $("#prompt").value = drafts.get(sid) || "";
+  $("#agent").value = current?.agent || "claude";
   $("#model").replaceChildren(new Option("Модель сеанса", ""));
   delete $("#model").dataset.key;
   $("#model").disabled = true;
@@ -228,7 +229,6 @@ async function openTask(sid) {
   $("#workspace").hidden = false;
   $("#home").hidden = true;
   $("#diffpane").replaceChildren(el("div", "empty", "Выбери файл для сравнения."));
-  const current = all.find((s) => s.id === sid);
   $("#projectTitle").textContent = chatTitle(current);
   $("#location").textContent = current?.name || "Проект";
   $("#location").title = current?.path || "";
@@ -236,7 +236,7 @@ async function openTask(sid) {
   setTab("chat");
   sizePrompt();
   drawSide();
-  let v = await call("view", { id: sid, after: lastSeq(sid) });
+  let v = await call("view", { id: sid, after: lastSeq(sid), opened: true });
   if (id !== sid) return;
   update(v);
   while (v.events.length === 250) {
@@ -351,7 +351,16 @@ function updateModels() {
     : list?.failed ? "Не удалось получить модели с VPS. Открой список для повторной загрузки."
     : "Модель для следующего сообщения";
 }
-$("#agent").onchange = updateModels;
+$("#agent").onchange = () => {
+  const sid = id, agent = $("#agent").value;
+  const current = all.find((s) => s.id === sid);
+  if (!current) return;
+  current.agent = agent;
+  call("select-agent", { id: sid, agent }).catch(() => {
+    if (id === sid) note("Не удалось сохранить выбранного агента на Mac.");
+  });
+  updateModels();
+};
 $("#model").onchange = () => {
   const key = id + "/" + $("#agent").value;
   if ($("#model").value === refreshModelsValue) modelLists.delete(key);
@@ -564,12 +573,14 @@ $("#start").onclick = action(async () => {
   await openTask(r.id);
   note(r.warning || "");
 });
-$("#vnc").onclick = action(async () => {
-  await call("vnc");
-});
+async function openScreen() {
+  const result = await call("vnc");
+  if (result.warning) note(result.warning);
+}
+$("#vnc").onclick = action(openScreen);
 async function openDesktop(target) {
   await call("desktop", { target });
-  await call("vnc");
+  await openScreen();
 }
 $("#flow").onclick = action(() => openDesktop("flow"));
 $("#send").onclick = action(async () => {
@@ -1037,9 +1048,9 @@ async function init() {
   enableLegacyDialogs();
   bindSetup();
   bindDownloads();
-  await refresh();
+  const lastChat = await refresh();
   $("#home").hidden = false;
-  if (all.length) await openTask(all[0].id);
+  if (all.length) await openTask(all.find(s => s.id === lastChat)?.id || all[0].id);
   renderQuota();
   tick();
   const quotas = () =>

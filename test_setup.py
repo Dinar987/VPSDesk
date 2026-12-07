@@ -85,7 +85,7 @@ class SetupTests(unittest.TestCase):
         shortcut.touch(mode=0o700)
         for profile, destination in ((None, "/run/ai-vps-screen.sock"), (self.host, "127.0.0.1:5919")):
             with self.subTest(profile=profile), patch.object(pathlib.Path, "home", return_value=self.root), \
-                    patch("socket.socket") as local, patch("socket.create_connection") as probe, \
+                    patch.object(provision, "enable_shortcuts") as refresh, patch("socket.socket") as local, patch("socket.create_connection") as probe, \
                     patch("subprocess.run", return_value=subprocess.CompletedProcess([], 0)) as run:
                 local.return_value.__enter__.return_value.getsockname.return_value = ("127.0.0.1", 41025)
                 probe.return_value.__enter__.return_value.makefile.return_value = io.BytesIO(b"RFB ")
@@ -100,6 +100,8 @@ class SetupTests(unittest.TestCase):
                 check, reopened = [call.args[0] for call in run.call_args_list]
                 self.assertEqual(check[check.index("-O") + 1], "check")
                 self.assertEqual(reopened, viewer)
+                self.assertEqual(refresh.call_count, 2)
+                refresh.assert_called_with(self.root, profile, refresh_only=True)
 
     def test_expired_timer_cannot_revert_another_attempt(self):
         state = self.root / "rollback.json"
@@ -155,13 +157,35 @@ class SetupTests(unittest.TestCase):
             clipboard_setup.configure(b"fixture")
             self.assertFalse(any("-s" in call.args[0] for call in run.call_args_list))
 
-    def test_first_russian_key_uses_spare_non_modifier_slots(self):
-        mapping = "keycode 8 =\nkeycode 9 = Escape\nkeycode 54 = c C\nkeycode 103 =\nkeycode 204 =\n"
-        with patch("subprocess.check_output", side_effect=[mapping, "mod1 BadKey (0xcc)"]), \
+    def test_refresh_does_not_enable_shortcuts_on_existing_servers(self):
+        base = self.root / "clipboard"
+        with patch.object(clipboard_setup, "BASE", base), patch.object(clipboard_setup, "attach_session") as attach:
+            clipboard_setup.main(":0", b"fixture", refresh_only=True)
+            attach.assert_not_called()
+            self.assertFalse(base.exists())
+
+    def test_keymap_preserves_physical_keys_and_reclaims_stale_vnc_slots(self):
+        layout = b"""<ALT> = 204;
+<REAL> = 54;
+key <ALT> { [ NoSymbol, Alt_L ] };
+key <REAL> { [ c, C ] };"""
+        mapping = ("keycode 8 = Cyrillic_i Cyrillic_I\nkeycode 9 = F23\n"
+                   "keycode 54 = c C\nkeycode 103 = U044B U042B\n"
+                   "keycode 202 = U043C U041C\nkeycode 204 = Cyrillic_i Cyrillic_I\n"
+                   "keycode 248 = Cyrillic_es Cyrillic_ES")
+        with patch("subprocess.check_output", side_effect=[b"rules", layout, mapping, "mod1 Cyrillic_i (0xcc)"]), \
                 patch("subprocess.run") as run:
             clipboard_key.prepare_keymap()
-        self.assertEqual(run.call_args.args[0], ["xmodmap", "-e", "keycode 8 = Cyrillic_es Cyrillic_ES",
-                                                  "-e", "keycode 103 = Cyrillic_em Cyrillic_EM"])
+        self.assertEqual(run.call_args.args[0], ["xmodmap", "-e", "keycode 204 = Alt_L Alt_L",
+                        "-e", "keycode 202 = Cyrillic_em Cyrillic_EM", "-e", "keycode 103 = ", "-e", "keycode 8 = "])
+
+    def test_clean_keymap_allocates_only_two_unused_slots(self):
+        mapping = "keycode 8 =\nkeycode 9 = Escape\nkeycode 32 =\nkeycode 103 =\n"
+        with patch("subprocess.check_output", side_effect=[b"rules", b"", mapping, ""]), \
+                patch("subprocess.run") as run:
+            clipboard_key.prepare_keymap()
+        self.assertEqual(run.call_args.args[0], ["xmodmap", "-e", "keycode 103 = Cyrillic_es Cyrillic_ES",
+                                                 "-e", "keycode 32 = Cyrillic_em Cyrillic_EM"])
 
 
 if __name__ == "__main__":

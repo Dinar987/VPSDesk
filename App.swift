@@ -156,7 +156,7 @@ final class Host: NSObject, NSApplicationDelegate, WKScriptMessageHandler, WKNav
     } else if ![
       "home", "create", "view", "tick", "send", "cancel", "permit", "snapshot", "changes", "detail",
       "apply", "grant", "revoke", "finish", "limits", "mcp", "retry", "desktop", "discard", "vnc",
-      "setup-scan", "setup-begin", "setup-status", "clipboard-shortcuts", "models", "new-chat",
+      "setup-scan", "setup-begin", "setup-status", "clipboard-shortcuts", "models", "new-chat", "select-agent",
       "downloads-list", "downloads-save", "downloads-status",
     ].contains(op) {
       return

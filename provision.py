@@ -391,7 +391,7 @@ def probe_screen(data, p):
         proc.communicate()
 
 
-def enable_shortcuts(data, p):
+def enable_shortcuts(data, p, *, refresh_only=False):
     if p:
         args = connection(data, p, VIEW)
         display = ":19"
@@ -403,9 +403,9 @@ def enable_shortcuts(data, p):
         raise ValueError("Сначала подключи VPS в мастере.")
     installer = (APP / "clipboard_setup.py").read_bytes()
     helper = (APP / "clipboard_key.py").read_bytes()
-    script = installer + b"\ninstall(" + repr(helper).encode("ascii") + b")\n"
+    script = installer + b"\ninstall(" + repr(helper).encode("ascii") + (b", True)\n" if refresh_only else b")\n")
     result = subprocess.run(args + ["/usr/bin/python3 -I - " + display], input=script,
-                            capture_output=True, timeout=150)
+                            capture_output=True, timeout=15 if refresh_only else 150)
     try:
         answer = json.loads(result.stdout)
     except ValueError:
@@ -415,7 +415,13 @@ def enable_shortcuts(data, p):
     return answer
 
 
-def open_viewer(port):
+def open_viewer(port, data, p):
+    warning = ""
+    try:
+        enable_shortcuts(data, p, refresh_only=True)
+    except (OSError, ValueError, subprocess.SubprocessError):
+        warning = "Экран открыт. Не удалось подготовить клавиатуру. Открой настройки VPS Desk и нажми «Включить ⌘C и ⌘V»."
+
     result = subprocess.run(
         ["/usr/bin/open", "-n", "-b", "com.tigervnc.tigervnc", "--args",
          "-Shared", "-SendClipboard=1", "-AcceptClipboard=1", f"127.0.0.1::{port}"],
@@ -423,7 +429,7 @@ def open_viewer(port):
     )
     if result.returncode:
         raise ValueError("Не удалось открыть TigerVNC Viewer. Установи его на Mac: brew install --cask tigervnc.")
-    return {}
+    return {"warning": warning} if warning else {}
 
 
 def screen(data, p, control_dir):
@@ -449,7 +455,7 @@ def screen(data, p, control_dir):
             args[:i] + ["-O", "check"] + args[i:], capture_output=True, timeout=6, check=False
         )
         if check.returncode == 0:
-            return open_viewer(previous)
+            return open_viewer(previous, data, p)
     for _ in range(3):
         with socket.socket() as sock:
             try:
@@ -489,7 +495,7 @@ def screen(data, p, control_dir):
                         if stream.read(4) != b"RFB ":
                             raise ValueError("Рабочий стол ещё не готов.")
                 save(marker, port)
-                return open_viewer(port)
+                return open_viewer(port, data, p)
             except OSError:
                 raise ValueError("Не удалось подключиться к рабочему столу через SSH.") from None
     raise ValueError("Не удалось открыть SSH-туннель для TigerVNC Viewer.")

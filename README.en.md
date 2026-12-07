@@ -12,6 +12,12 @@ Suppose you have uncommitted changes in two files. You can send both files to th
 - A dedicated VPS running Ubuntu Server 24.04 or 26.04 LTS with systemd. For the initial SSH connection, use root or a user with sudo access. The setup wizard assumes one owner per VPS. Each chat has its own working directory, and the agent processes share a system account.
 - An account for the agent you plan to use. To open the remote desktop and sign in through it, install TigerVNC Viewer on your Mac.
 
+## Download the app
+
+[Download the ZIP for Apple Silicon and Intel](https://github.com/Dinar987/VPSDesk/releases/latest/download/VPSDesk-macOS-universal.zip). Unzip it and move **VPS Desk.app** to Applications. When updating, quit the old version with **⌘Q** and reopen the app. The checksum is on the [release page](https://github.com/Dinar987/VPSDesk/releases/latest).
+
+The app has no Developer ID signature or Apple notarization, so Gatekeeper may block the first launch.
+
 ## Build and run
 
 You need the Xcode Command Line Tools and Python 3.12 for both Mac architectures. Run these commands from the repository root. The first uses `uv` to download both Python builds.
@@ -22,7 +28,7 @@ uv python install --no-bin cpython-3.12-macos-aarch64-none cpython-3.12-macos-x8
 open "build/VPS Desk.app"
 ```
 
-The script builds a universal Mac app with its own Python runtime and signs it locally with an ad hoc signature. Version 1.5.1 has no Developer ID signature or Apple notarization.
+The script builds a universal Mac app with its own Python runtime and signs it locally with an ad hoc signature.
 
 ## Your first session
 

@@ -55,6 +55,23 @@ def ensure_tools():
         tools.rename(BASE / "tools")
 
 
+def prepare_helper(helper, source):
+    if not helper.is_file() or helper.read_bytes() != source:
+        with tempfile.NamedTemporaryFile(mode="wb", dir=BASE, delete=False) as file:
+            file.write(source)
+        tmp = Path(file.name)
+        try:
+            tmp.chmod(0o700)
+            tmp.replace(helper)
+        finally:
+            tmp.unlink(missing_ok=True)
+    prepared = subprocess.run([helper, "prepare"], capture_output=True, text=True)
+    if prepared.returncode:
+        detail = prepared.stderr.strip()
+        raise ValueError(detail if detail.startswith("Нет свободных") else
+                         "Не удалось подготовить клавиатуру X11. Проверь xmodmap и повтори настройку.")
+
+
 def configure(source):
     # Wait for xfsettingsd to initialize the custom profile on the first XFCE login.
     for _ in range(40):
@@ -85,19 +102,7 @@ def configure(source):
         raise ValueError("В настройках клавиатуры XFCE уже заняты сочетания " + ", ".join(conflicts)
                          + ". Освободи их и нажми кнопку ещё раз.")
     ensure_tools()
-    with tempfile.NamedTemporaryFile(mode="wb", dir=BASE, delete=False) as file:
-        file.write(source)
-    tmp = Path(file.name)
-    try:
-        tmp.chmod(0o700)
-        tmp.replace(helper)
-    finally:
-        tmp.unlink(missing_ok=True)
-    prepared = subprocess.run([helper, "prepare"], capture_output=True, text=True)
-    if prepared.returncode:
-        detail = prepared.stderr.strip()
-        raise ValueError(detail if detail.startswith("Нет свободных") else
-                         "Не удалось подготовить клавиатуру X11. Проверь xmodmap и повтори настройку.")
+    prepare_helper(helper, source)
     autostart = Path.home() / ".config/autostart/vpsdesk-clipboard.desktop"
     autostart.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
     # Desktop Entry values and quoted Exec arguments have separate escaping rules.
@@ -124,18 +129,24 @@ def configure(source):
     return {"message": "Сочетания ⌘C и ⌘V включены для русской и английской раскладок."}
 
 
-def main(display, source):
+def main(display, source, refresh_only=False):
     os.umask(0o077)
+    helper = BASE / "shortcut"
+    if refresh_only and not helper.is_file():
+        return {"message": "Сочетания не настроены."}
     attach_session(display)
     BASE.mkdir(mode=0o700, parents=True, exist_ok=True)
     with (BASE / "install.lock").open("a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
+        if refresh_only:
+            prepare_helper(helper, source)
+            return {"message": "Клавиатура готова."}
         return configure(source)
 
 
-def install(source):
+def install(source, refresh_only=False):
     try:
-        print(json.dumps(main(sys.argv[1], source), ensure_ascii=False))
+        print(json.dumps(main(sys.argv[1], source, refresh_only), ensure_ascii=False))
     except (OSError, ValueError, subprocess.SubprocessError) as error:
         message = str(error) if isinstance(error, ValueError) else (
             "Проверь доступ к пакетам Ubuntu и рабочему столу XFCE, затем повтори настройку.")

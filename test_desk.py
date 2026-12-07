@@ -68,14 +68,32 @@ class LocalTests(unittest.TestCase):
         self.preview = desk.preview(self.root)
         self.sid = desk.create(self.preview["token"], ["main.py"])["id"]
 
-    def test_selected_files_and_single_project(self):
+    def test_two_projects_can_stay_open_with_independent_files(self):
         self.assertNotIn(".env", [v["path"] for v in self.preview["files"]])
         self.assertEqual(os.listdir(self.peer), ["main.py"])
-        other = desk.preview(self.peer)
-        with self.assertRaisesRegex(ValueError, "активные чаты"):
-            desk.create(other["token"], ["main.py"])
-        desk.dispatch("finish", {"id": self.sid})
-        self.assertEqual(desk.session(self.sid)["status"], "closed")
+        desk.DB.execute("UPDATE sessions SET phase='running' WHERE id=?", (self.sid,))
+        other = Path(self.temp.name) / "other" / self.root.name
+        other.mkdir(parents=True)
+        (other / "main.py").write_text("second project")
+        pick = desk.dispatch("preview", {"path": str(other)})
+        sid = desk.dispatch("create", {"token": pick["token"], "files": ["main.py"]})["id"]
+        rows = desk.sessions()
+        self.assertEqual({(r["path"], r["number"], r["status"]) for r in rows}, {
+            (str(self.root.resolve()), 1, "open"), (str(other.resolve()), 1, "open"),
+        })
+        for chat, root in [(sid, other), (self.sid, self.root)]:
+            view = desk.dispatch("view", {"id": chat, "opened": True})
+            self.assertEqual(view["path"], str(root.resolve()))
+
+        (self.peers[sid] / "main.py").write_text("second project edited")
+        desk.dispatch("snapshot", {"id": sid})
+        desk.dispatch("apply", {"id": sid, "rev": desk.session(sid)["review"], "files": {"main.py": None}})
+        desk.dispatch("finish", {"id": sid})
+        self.assertEqual((other / "main.py").read_text(), "second project edited")
+        self.assertEqual((self.root / "main.py").read_text(), lines())
+        self.assertEqual(desk.session(sid)["status"], "closed")
+        first = desk.session(self.sid)
+        self.assertEqual((first["status"], first["phase"]), ("open", "running"))
 
     def test_new_chat_while_first_is_running(self):
         source = desk.session(self.sid)
@@ -96,6 +114,29 @@ class LocalTests(unittest.TestCase):
         self.assertEqual((self.peer / "main.py").read_text(), "first chat only")
         desk.dispatch("finish", {"id": sid})
         self.assertEqual(desk.session(self.sid)["status"], "open")
+
+    def test_agent_choice_survives_without_sending_and_is_inherited(self):
+        self.addCleanup((desk.DATA / "default-agent.json").unlink, missing_ok=True)
+        desk.dispatch("select-agent", {"id": self.sid, "agent": "agy"})
+        child = desk.dispatch("new-chat", {"id": self.sid})["id"]
+        desk.dispatch("select-agent", {"id": child, "agent": "claude"})
+        sibling = desk.dispatch("new-chat", {"id": self.sid})["id"]
+        agents = {s["id"]: s["agent"] for s in desk.sessions()}
+        self.assertEqual(agents, {self.sid: "agy", child: "claude", sibling: "agy"})
+        self.assertEqual(desk.dispatch("view", {"id": self.sid})["events"], [])
+        self.assertEqual(desk.default_agent(), "claude")
+        with self.assertRaisesRegex(ValueError, "Неизвестный агент"):
+            desk.dispatch("select-agent", {"id": child, "agent": "unknown"})
+
+    def test_old_chat_recovers_last_agent_or_offline_choice(self):
+        (desk.sf(desk.session(self.sid)) / "agent.json").unlink()
+        for seq, agent in [(1, "claude"), (2, "agy")]:
+            desk.DB.execute("INSERT INTO events VALUES(?,?,'user',?,1)",
+                            (self.sid, seq, desk.dump({"text": "test", "agent": agent})))
+        self.assertEqual(desk.sessions()[0]["agent"], "agy")
+        with patch.object(desk, "remote", side_effect=ValueError("offline")):
+            desk.dispatch("send", {"id": self.sid, "messageId": uuid.uuid4().hex, "agent": "claude", "text": "test"})
+        self.assertEqual(desk.sessions()[0]["agent"], "claude")
 
     def test_chat_upload_retry_and_conflicting_edits(self):
         with patch.object(desk, "remote", side_effect=ValueError("SSH недоступен")):

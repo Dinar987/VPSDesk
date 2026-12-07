@@ -12,6 +12,12 @@ Por ejemplo, tienes cambios pendientes en dos archivos. Puedes enviarlos por SSH
 - Un VPS dedicado con Ubuntu Server 24.04 o 26.04 LTS y systemd. Para la primera conexión por SSH necesitas acceso como root o como usuario con permisos de sudo. El asistente está pensado para un solo propietario por VPS. Cada chat tiene su propio directorio de trabajo y los procesos de los agentes comparten una cuenta del sistema.
 - Una cuenta del agente que vayas a utilizar. Para abrir el escritorio remoto e iniciar sesión desde él, instala TigerVNC Viewer en tu Mac.
 
+## Descargar la aplicación
+
+[Descarga el ZIP para Apple Silicon e Intel](https://github.com/Dinar987/VPSDesk/releases/latest/download/VPSDesk-macOS-universal.zip). Descomprímelo y mueve **VPS Desk.app** a Aplicaciones. Al actualizar, cierra la versión anterior con **⌘Q** y vuelve a abrir la aplicación. La suma de verificación está en la [página de la versión](https://github.com/Dinar987/VPSDesk/releases/latest).
+
+Carece de firma Developer ID y de notarización de Apple, por lo que Gatekeeper puede bloquear el primer inicio.
+
 ## Compilar y ejecutar
 
 Necesitas las herramientas de línea de comandos de Xcode y una compilación de Python 3.12 para cada arquitectura de Mac. Ejecuta estos comandos desde la raíz del repositorio. El primero usa `uv` para descargar ambas compilaciones de Python.
@@ -22,7 +28,7 @@ uv python install --no-bin cpython-3.12-macos-aarch64-none cpython-3.12-macos-x8
 open "build/VPS Desk.app"
 ```
 
-El script compila una aplicación universal para Mac que incluye Python y le aplica una firma ad hoc local. La versión 1.5.1 carece de firma Developer ID y de notarización de Apple.
+El script compila una aplicación universal para Mac que incluye Python y le aplica una firma ad hoc local.
 
 ## Primera sesión
 

@@ -208,6 +208,24 @@ def remote(op, s=None, data=None, upload=None, download=None):
         return {} if download else json.loads(result)
 
 
+def default_agent():
+    return "agy" if provision.read(DATA / "default-agent.json") == "agy" else "claude"
+
+
+def chat_agent(s):
+    saved = provision.read(sf(s) / "agent.json")
+    if saved in ("claude", "agy"):
+        return saved
+    # Older chats have no saved picker. A pending turn is newer than the delivered history.
+    recent = DB.execute("""
+        SELECT coalesce(
+            (SELECT json_extract(payload,'$.agent') FROM outbox WHERE sid=? ORDER BY rowid DESC LIMIT 1),
+            (SELECT json_extract(body,'$.agent') FROM events WHERE sid=? AND kind='user' ORDER BY seq DESC LIMIT 1)
+        )
+    """, (s["id"], s["id"])).fetchone()[0]
+    return recent if recent in ("claude", "agy") else default_agent()
+
+
 def sessions():
     def title(raw):
         body = decode(raw)
@@ -221,6 +239,7 @@ def sessions():
             path=r["root"],
             status=r["status"],
             phase=r["phase"],
+            agent=chat_agent(r),
             created=r["created"],
             number=r["chat_number"],
             title=title(r["first_message"]),
@@ -282,24 +301,16 @@ def new_chat(source):
     names = [name for name in selected if anchored(root, name).exists()]
     if not names:
         raise ValueError("На Mac не осталось выбранных файлов. Через «Новый проект» выбери файлы заново.")
-    return create_session(root, names, provision.read(sf(source) / "server.json"))
+    return create_session(root, names, provision.read(sf(source) / "server.json"), chat_agent(source))
 
 
-def create_session(root, names, profile):
-    active = DB.execute(
-        "SELECT root FROM sessions WHERE status IN ('upload','open') AND root<>? LIMIT 1", (str(root),)
-    ).fetchone()
-    if active:
-        raise ValueError(
-            "Сначала заверши активные чаты проекта «"
-            + Path(active[0]).name
-            + "», чтобы открыть другой проект."
-        )
+def create_session(root, names, profile, agent=None):
     ident = uuid.uuid4().hex
     folder = DATA / ident
     folder.mkdir()
     try:
         provision.save(folder / "server.json", profile)
+        provision.save(folder / "agent.json", agent or default_agent())
         base = pack(root, names, folder / "base.zip")
         (folder / "base.json").write_text(dump(base))
         st = root.stat()
@@ -582,7 +593,8 @@ def dispatch(op, p):
     if op == "home":
         configured = provision.profile(DATA)
         legacy = (Path.home() / "Desktop/Экран VPS.command").is_file()
-        return {"sessions": sessions(), "launcher": bool(configured or legacy),
+        return {"sessions": sessions(), "lastChat": provision.read(DATA / "last-chat.json"),
+                "launcher": bool(configured or legacy),
                 "server": configured["host"] if configured else ("ai-vps" if legacy else ""),
                 "managed": bool(configured)}
     if op == "setup-scan":
@@ -633,7 +645,16 @@ def dispatch(op, p):
     i = s["id"]
     if op == "new-chat":
         return new_chat(s)
+    if op == "select-agent":
+        agent = p.get("agent")
+        if agent not in ("claude", "agy"):
+            raise ValueError("Неизвестный агент")
+        provision.save(sf(s) / "agent.json", agent)
+        provision.save(DATA / "default-agent.json", agent)
+        return {}
     if op == "view":
+        if p.get("opened") is True:
+            provision.save(DATA / "last-chat.json", i)
         return view(s, p.get("after", 0))
     if op == "models":
         if s["status"] != "open" or p.get("agent") not in ("claude", "agy"):

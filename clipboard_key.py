@@ -14,38 +14,54 @@ ROOT = Path(__file__).resolve().parent
 
 
 def prepare_keymap():
-    # When VNC allocates a keysym on its first keypress, XFCE can miss that first grab.
+    # x0vncserver needs empty keycodes to translate symbols outside the active
+    # layout. Only change slots unused by the configured XKB keyboard.
+    rules = subprocess.check_output(["setxkbmap", "-print"])
+    layout = subprocess.check_output(["xkbcomp", "-w0", "-xkb", "-", "-"], input=rules).decode()
+    names = {int(code): name for name, code in re.findall(r"^\s*<([^>]+)>\s*=\s*(\d+);", layout, re.M)}
+    assigned = set(re.findall(r"\bkey\s+<([^>]+)>\s*\{", layout))
+    aliases = dict(re.findall(
+        r"\bkey\s+<([^>]+)>\s*\{\s*\[\s*NoSymbol,\s*((?:Alt|Meta|Super|Hyper)_[LR])\s*\]\s*\}", layout))
     lines = subprocess.check_output(["xmodmap", "-pke"], text=True).splitlines()
     current = {int(line.split()[1]): line.partition("=")[2].split() for line in lines}
-    missing = [key for key in ("Cyrillic_es", "Cyrillic_em")
-               if not any(values and values[0] == key for values in current.values())]
-    if not missing:
-        return
     mods = subprocess.check_output(["xmodmap", "-pm"], text=True)
     modifiers = {int(code, 16) for code in re.findall(r"\(0x([0-9a-fA-F]+)\)", mods)}
-    slots = [code for code, values in current.items() if not set(values) - {"NoSymbol"} and code not in modifiers]
-    if len(slots) < len(missing):
-        # A long-lived VNC server may have filled the spare slots. Only reclaim a
-        # duplicate printable symbol on a key unused in the configured XKB layout.
-        rules = subprocess.check_output(["setxkbmap", "-print"])
-        layout = subprocess.check_output(["xkbcomp", "-w0", "-xkb", "-", "-"], input=rules).decode()
-        names = {int(code): name for name, code in re.findall(r"^\s*<([^>]+)>\s*=\s*(\d+);", layout, re.M)}
-        assigned = set(re.findall(r"\bkey\s+<([^>]+)>\s*\{", layout))
-        for code, values in reversed(list(current.items())):
-            if code in modifiers or names.get(code) in assigned or not values:
-                continue
-            value = values[0]
-            if (value != "NoSymbol" and set(values) <= {value, "NoSymbol"}
-                    and (len(value) == 1 or re.fullmatch(r"U[0-9A-Fa-f]{4,6}", value))
-                    and any(value in other for n, other in current.items() if n != code)):
-                slots.append(code)
-    if len(slots) < len(missing):
-        raise ValueError("Нет свободных кодов клавиатуры. Выйди из XFCE, войди и повтори настройку.")
-    args = ["xmodmap"]
-    for key, code in zip(missing, slots):
+    changes = {}
+    spare = []
+    for code, values in sorted(current.items(), reverse=True):
+        symbols = set(values) - {"NoSymbol"}
+        cyrillic = bool(symbols) and all(re.fullmatch(r"Cyrillic_\w+|U04[0-9a-fA-F]{2}", v) for v in symbols)
+        alias = aliases.get(names.get(code))
+        if code in modifiers and alias and (not symbols or cyrillic or symbols == {alias}):
+            # A virtual modifier with a blank first symbol can be mistaken for a
+            # free slot. Keep it a modifier even when the VNC symbol cache fills.
+            if not values or values[0] != alias:
+                changes[code] = [alias, alias]
+        elif code not in modifiers and names.get(code) not in assigned and (not symbols or cyrillic):
+            spare.append(code)
+
+    for key in ("Cyrillic_es", "Cyrillic_em"):
+        if any(names.get(code) in assigned and code not in modifiers and values[:1] == [key]
+               for code, values in current.items()):
+            continue
+        if not spare:
+            raise ValueError("Нет свободных кодов клавиатуры. Выйди из XFCE, войди и повтори настройку.")
+        code = spare.pop(0)
         upper = "Cyrillic_" + key.split("_")[1].upper()
-        args += ["-e", f"keycode {code} = {key} {upper}"]
-    subprocess.run(args, check=True)
+        if current[code][:2] != [key, upper]:
+            changes[code] = [key, upper]
+
+    # Old viewers can leave Cyrillic keysyms behind that a new VNC process
+    # cannot recycle. Return those temporary slots to XKB when the pool runs low.
+    if sum(not set(current[code]) - {"NoSymbol"} for code in spare) < min(4, len(spare)):
+        for code in spare:
+            if set(current[code]) - {"NoSymbol"}:
+                changes[code] = []
+    if changes:
+        args = ["xmodmap"]
+        for code, values in changes.items():
+            args += ["-e", f"keycode {code} = " + " ".join(values)]
+        subprocess.run(args, check=True)
 
 
 def released(action):
