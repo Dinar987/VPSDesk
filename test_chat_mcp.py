@@ -110,6 +110,23 @@ class ChatMCPTests(unittest.TestCase):
         self.assertTrue(self.complete(self.request("inspect_fixture"))["isError"])
         self.assertFalse(self.trace.exists())
 
+    def test_terminal_binding_survives_reattach_but_requires_current_instance_and_revision(self):
+        self.enable()
+        terminal = uuid.uuid4().hex
+        manifest = self.client.bind(self.sid, terminal, terminal=True)
+        self.assertIn(self.alias, manifest)
+        self.client.terminal_instances[self.sid] = terminal
+        self.assertFalse(self.client.view(self.sid)["terminalRestart"])
+        q = dict(self.request("inspect_fixture"), turn=terminal)
+        self.assertEqual(self.complete(q)["content"][0]["text"], "fixture payload")
+        self.client.terminal_instances.pop(self.sid)
+        self.assertTrue(self.complete(dict(q, id=uuid.uuid4().hex))["isError"])
+        self.client.terminal_instances[self.sid] = terminal
+        self.turn = uuid.uuid4().hex
+        self.enable()
+        self.assertTrue(self.client.view(self.sid)["terminalRestart"])
+        self.assertTrue(self.complete(dict(q, id=uuid.uuid4().hex))["isError"])
+
     def test_tools_bound_to_both_provider_manifests(self):
         self.enable()
         manifest=self.client.bind(self.sid,self.turn)

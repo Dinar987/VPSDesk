@@ -1,5 +1,7 @@
 """VPS Desk remote endpoint. Transport is SSH/stdio. All task data is on tmpfs."""
 
+from concurrent.futures import ThreadPoolExecutor
+from datetime import datetime
 import fcntl
 import json
 import os
@@ -11,7 +13,8 @@ import sys
 import tempfile
 import time
 from pathlib import Path
-from fileset import MAX_WIRE, git, inspect_archive, inventory, pack
+import workspace_sync
+from fileset import MAX_WIRE, git, inspect_archive, inventory, pack, read_file
 
 HERE = Path(__file__).resolve().parent
 BASE = Path("/dev/shm") / ("vps-desk-" + str(os.getuid()))
@@ -56,11 +59,19 @@ def event(c, kind, body):
     )
 
 
-def create(p):
+def create(p, linked=False):
     BASE.mkdir(mode=0o700, exist_ok=True)
     s = BASE.lstat()
     if BASE.is_symlink() or s.st_uid != os.getuid() or s.st_mode & 0o077:
         raise ValueError("Небезопасный временный каталог")
+    if linked:
+        # Keep the single MCP owner check and publication of its task directory atomic.
+        with workspace_sync.directory_lock(BASE):
+            return create_from_input(p, linked)
+    return create_from_input(p, linked)
+
+
+def create_from_input(p, linked):
     with tempfile.NamedTemporaryFile(dir=BASE) as src:
         remaining = MAX_WIRE
         while True:
@@ -80,34 +91,43 @@ def create(p):
             c = db(p)
             if get(c, "input") != digest:
                 raise ValueError("ID занят другим снимком")
-            return {"ok": True}
+            return creation_result(p, get(c, "initialConflicts", []))
         temp = Path(tempfile.mkdtemp(dir=BASE, prefix=".upload-"))
         try:
-            root = temp / "project"
-            root.mkdir()
+            import zipfile
             reviewed = set()
-            manifest = inspect_archive(src.name, root, initial_reviews=reviewed)
-            git(root, "init", "-q", "--template=")
-            git(root, "add", "-f", "-A", "--", ".")
-            git(
-                root,
-                "-c",
-                "user.name=VPS Desk",
-                "-c",
-                "user.email=session@localhost",
-                "-c",
-                "commit.gpgSign=false",
-                "commit",
-                "-qm",
-                "Session snapshot",
-                "--allow-empty",
-            )
+            conflicts = []
+            if linked:
+                with zipfile.ZipFile(src.name) as z:
+                    name = z.comment.decode("utf8")
+                manifest = inspect_archive(src.name, initial_reviews=reviewed)
+                conflicts = workspace_sync.link_project(temp, src.name, name, manifest)
+            else:
+                root = temp / "project"
+                root.mkdir()
+                manifest = inspect_archive(src.name, root, initial_reviews=reviewed)
+                git(root, "init", "-q", "--template=")
+                git(root, "add", "-f", "-A", "--", ".")
+                git(
+                    root,
+                    "-c",
+                    "user.name=VPS Desk",
+                    "-c",
+                    "user.email=session@localhost",
+                    "-c",
+                    "commit.gpgSign=false",
+                    "commit",
+                    "-qm",
+                    "Session snapshot",
+                    "--allow-empty",
+                )
             c = sqlite3.connect(temp / "state.db", isolation_level=None)
             c.executescript("""PRAGMA journal_mode=WAL;
             CREATE TABLE meta(k TEXT PRIMARY KEY,v TEXT NOT NULL);
             CREATE TABLE events(seq INTEGER PRIMARY KEY,kind TEXT,body TEXT,ts INTEGER);
             CREATE TABLE turns(id TEXT PRIMARY KEY,agent TEXT,prompt TEXT,state TEXT);
             CREATE TABLE replies(id TEXT PRIMARY KEY,body TEXT);""")
+            put(c, "initialConflicts", conflicts)
             put(c, "input", digest)
             put(c, "names", list(manifest))
             put(c, "reviewed", sorted(reviewed))
@@ -123,7 +143,13 @@ def create(p):
     except Exception:
         shutil.rmtree(p)
         raise
-    return {"ok": True}
+    return creation_result(p, conflicts)
+
+
+def creation_result(p, conflicts):
+    binding = p / "workspace.json"
+    return {"ok": True, "conflicts": conflicts,
+            "binding": json.loads(binding.read_text()) if binding.is_file() else None}
 
 
 def spawn(p):
@@ -236,7 +262,7 @@ def desktop_action(target, launch=True):
     return {"ok": True}
 
 
-def inspect_limits():
+def inspect_agy_limits():
     out = {}
     exe = Path.home() / ".local/bin/agy"
     try:
@@ -266,30 +292,95 @@ def inspect_limits():
             out["agyError"] = "Antigravity · квота недоступна. Проверь вход на VPS."
     except Exception:
         out["agyError"] = "Не удалось прочитать квоту."
-    try:
-        r = subprocess.run(
-            [Path.home() / ".local/bin/claude", "auth", "status"], capture_output=True, timeout=7
-        )
-        out["claudeLogin"] = json.loads(r.stdout).get("loggedIn") is True
-    except Exception:
-        out["claudeLogin"] = None
     return out
+
+
+def inspect_claude_limits():
+    exe = Path.home() / ".local/bin/claude"
+    out = {"claudeLogin": None}
+    try:
+        auth = subprocess.run([exe, "auth", "status"], stdin=subprocess.DEVNULL,
+                              capture_output=True, timeout=7)
+        out["claudeLogin"] = json.loads(auth.stdout).get("loggedIn")
+        if out["claudeLogin"] is False:
+            return out
+        # Structured /usage. No user message, model call, or transcript scan.
+        request = {"type": "control_request", "request_id": "quota",
+                   "request": {"subtype": "get_usage", "skip_behaviors": True}}
+        result = subprocess.run(
+            [exe, "-p", "--verbose", "--input-format", "stream-json", "--output-format", "stream-json",
+             "--no-session-persistence", "--tools", "", "--strict-mcp-config", "--mcp-config",
+             '{"mcpServers":{}}', "--setting-sources", "user", "--settings", '{"disableAllHooks":true}'],
+            input=json.dumps(request) + "\n", text=True, stdout=subprocess.PIPE,
+            stderr=subprocess.DEVNULL, timeout=12, cwd="/",
+        )
+        for line in result.stdout.splitlines():
+            msg = json.loads(line)
+            reply = msg.get("response") or {}
+            if (msg.get("type") != "control_response" or reply.get("request_id") != "quota"
+                    or reply.get("subtype") != "success"):
+                continue
+            data = reply.get("response") or {}
+            limits = data.get("rate_limits") or {}
+            windows = {}
+            for name in ("five_hour", "seven_day"):
+                window = limits.get(name)
+                if not isinstance(window, dict):
+                    continue
+                used = window.get("utilization")  # /usage reports 0–100; stream events use 0–1.
+                if type(used) not in (int, float) or not 0 <= used <= 100:
+                    continue
+                windows[name] = {"used_percentage": used}
+                reset = window.get("resets_at")
+                if isinstance(reset, str):
+                    try:
+                        reset = datetime.fromisoformat(reset.replace("Z", "+00:00")).timestamp()
+                    except (ValueError, OverflowError, OSError):
+                        reset = None
+                if type(reset) in (float, int) and 0 < reset < 1e11:
+                    windows[name]["resets_at"] = int(reset)
+            if windows:
+                out["claudeQuota"] = dict(windows, observed=int(time.time()))
+            elif data.get("rate_limits_available") is False:
+                out["claudePlanUnavailable"] = True
+            break
+    except (OSError, ValueError, AttributeError, subprocess.SubprocessError):
+        pass  # Older CLI versions may only report quota alongside a session event.
+    return out
+
+
+def inspect_limits():
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        agy = pool.submit(inspect_agy_limits)
+        return {**inspect_claude_limits(), **agy.result()}
+
+
+def cancel_turns(c):
+    # Caller holds the same DB write lock used to claim or enqueue a turn.
+    put(c, "cancel", get(c, "turn", ""))
+    c.execute("UPDATE turns SET state='cancelled' WHERE state='queued'")
+    if get(c, "phase") == "queued":
+        put(c, "phase", "ready")
 
 
 def rpc(op, p, data):
     from terminal_session import BUSY, active
 
     c = db(p)
+    if op == "terminal-start":
+        from terminal_session import prepare
+        c.close()
+        _, instance = prepare(p, data["agent"], data["cols"], data["rows"], attach_only=data["attachOnly"],
+                              instance=jid(data["instance"]), manifest=data["mcp"])
+        return {"instance": instance}
     if op == "end-cli":
-        from terminal_session import command
+        from terminal_session import stop_cli
 
         c.execute("BEGIN IMMEDIATE")
         try:
             if jid(data["instance"]) != get(c, "terminalInstance"):
                 raise ValueError("Сеанс CLI изменился. Открой терминал ещё раз.")
-            if active(p):
-                subprocess.run(command(p) + ["kill-server"], check=True, timeout=5,
-                               stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            stop_cli(p)
             c.execute("COMMIT")
         finally:
             c.close()
@@ -299,7 +390,9 @@ def rpc(op, p, data):
         # worker, under the same DB lock used to claim new turns. Keep its tmpfs data.
         c.execute("BEGIN IMMEDIATE")
         try:
-            if active(p) or get(c, "close") or get(c, "phase") != "ready" or c.execute(
+            if active(p):
+                raise ValueError(BUSY)
+            if get(c, "close") or get(c, "phase") != "ready" or c.execute(
                     "SELECT 1 FROM turns WHERE state IN ('queued','running')").fetchone():
                 raise ValueError("Дождись завершения текущего ответа")
             if alive(p) and get(c, "workerRelease") != HERE.name:
@@ -346,15 +439,16 @@ def rpc(op, p, data):
             for a in c.execute("SELECT * FROM events WHERE seq>? ORDER BY seq LIMIT 90", (seq,))
         ]
         request = None
-        turn = get(c, "turn")
-        if turn and get(c, "mcp:" + turn) and get(c, "phase") == "running":
+        in_terminal = active(p)
+        turn = get(c, "terminalInstance") if in_terminal else get(c, "turn")
+        if turn and (in_terminal or get(c, "phase") == "running") and get(c, "mcp:" + turn):
             row = c.execute("""SELECT id,turn,server,tool,args,expires FROM mcp_calls
                 WHERE turn=? AND result IS NULL AND expires>=? ORDER BY rowid LIMIT 1""", (turn, int(time.time()))).fetchone()
             if row:
                 request = {**dict(row), "args": json.loads(row["args"])}
         return {
             "events": events,
-            "phase": "terminal" if active(p) else get(c, "phase"),
+            "phase": "terminal" if in_terminal else get(c, "phase"),
             "terminalInstance": get(c, "terminalInstance"),
             "mcpCall": request,
             "quota": get(c, "claudeQuota"),
@@ -387,13 +481,9 @@ def rpc(op, p, data):
                 raise ValueError("Дождись завершения текущего ответа")
             c.execute("INSERT INTO turns VALUES(?,?,?,'queued')", (ident, agent, prompt))
             if op == "send-mcp":
-                from project_mcp import NAME, prepare
+                from project_mcp import prepare, validate_manifest
                 manifest = data["mcp"]
-                if (not isinstance(manifest, dict) or not manifest or any(
-                        not re.fullmatch(r"desk_[A-Za-z0-9_-]{1,45}", server) or not isinstance(tools, list)
-                        or any(not isinstance(t, dict) or not NAME.fullmatch(t.get("name", "")) for t in tools)
-                        for server, tools in manifest.items())):
-                    raise ValueError("Некорректный каталог MCP")
+                validate_manifest(manifest)
                 prepare(c)
                 put(c, "mcp:" + ident, manifest)
             if model:
@@ -411,10 +501,9 @@ def rpc(op, p, data):
         c.execute("INSERT OR IGNORE INTO replies VALUES(?,?)", (rid, json.dumps(result, ensure_ascii=False)))
         return {"ok": True}
     if op == "cancel":
-        put(c, "cancel", get(c, "turn", ""))
-        c.execute("UPDATE turns SET state='cancelled' WHERE state='queued'")
-        if get(c, "phase") == "queued":
-            put(c, "phase", "ready")
+        with c:
+            c.execute("BEGIN IMMEDIATE")
+            cancel_turns(c)
         return {"ok": True}
     raise ValueError("Неизвестная команда")
 
@@ -425,8 +514,14 @@ def export(p):
     if c.execute("SELECT 1 FROM turns WHERE state IN ('queued','running')").fetchone():
         raise ValueError("Агент ещё работает")
     with tempfile.NamedTemporaryFile(dir=BASE) as f:
-        names = inventory(p / "project", get(c, "names", []))
-        pack(p / "project", [x["path"] for x in names], f.name, returning=set(get(c, "reviewed", [])))
+        root = workspace_sync.project(p)
+        if (p / "workspace.json").exists():
+            names = [name for name in get(c, "names", []) if read_file(root, name) is not None]
+        else:
+            files = inventory(root, get(c, "names", []),
+                              managed_links={".agents/mcp_config.json": p / "terminal-mcp.json"})
+            names = [x["path"] for x in files]
+        pack(root, names, f.name, returning=set(get(c, "reviewed", [])))
         put(c, "activity", time.time())
         c.execute("COMMIT")
         f.seek(0)
@@ -463,6 +558,7 @@ def serve(p):
                 c.execute("COMMIT")
             if get(c, "close"):
                 c.close()
+                workspace_sync.release_project(p)
                 shutil.rmtree(p)
                 return
             c.execute("BEGIN IMMEDIATE")
@@ -503,36 +599,70 @@ def main():
         print(json.dumps(desktop_action(bounded_json().get("target"))))
         return
     p = task(sys.argv[2])
-    if op == "create":
-        result = create(p)
+    if op in ("create", "create-linked"):
+        result = create(p, linked=op == "create-linked")
+    elif op in ("sync-files", "sync-session-files"):
+        with tempfile.NamedTemporaryFile(dir=p) as archive, db(p) as c:
+            remaining = MAX_WIRE
+            while chunk := sys.stdin.buffer.read(131072):
+                remaining -= len(chunk)
+                if remaining < 0:
+                    raise ValueError("Слишком большой архив")
+                archive.write(chunk)
+            archive.flush()
+            c.execute("BEGIN IMMEDIATE")
+            if get(c, "close"):
+                raise ValueError("Сеанс закрыт")
+            names = get(c, "names", [])
+            original_count = len(names)
+            conflicts = workspace_sync.receive(p, archive.name, names,
+                                               session_copy=op == "sync-session-files")
+            if len(names) != original_count:
+                put(c, "names", names)
+            result = {"conflicts": conflicts}
     elif op == "serve":
         serve(p)
         return
     elif op == "export":
         export(p)
         return
-    elif op == "close":
+    elif op == "workspace-binding":
+        binding = p / "workspace.json"
+        result = {"binding": json.loads(binding.read_text()) if binding.is_file() else None}
+    elif op == "delete-linked":
+        data = bounded_json()
+        workspace_sync.remove_linked(BASE, p.name, data["binding"])
+        result = {"ok": True}
+    elif op in ("close", "delete-session"):
         if p.exists():
-            from terminal_session import BUSY, active
+            from terminal_session import BUSY, active, stop_cli
 
             c = db(p)
-            c.execute("BEGIN IMMEDIATE")
-            if active(p):
+            try:
+                c.execute("BEGIN IMMEDIATE")
+                if op == "delete-session":
+                    stop_cli(p)
+                    cancel_turns(c)
+                elif c.execute("SELECT 1 FROM turns WHERE state IN ('queued','running')").fetchone():
+                    raise ValueError("Сначала останови агента")
+                elif active(p):
+                    raise ValueError(BUSY)
+                put(c, "close", True)
+                c.execute("COMMIT")
+            finally:
                 c.close()
-                raise ValueError(BUSY)
-            if c.execute("SELECT 1 FROM turns WHERE state IN ('queued','running')").fetchone():
-                raise ValueError("Сначала останови агента")
-            put(c, "close", True)
-            c.execute("COMMIT")
-            c.close()
-            if p.exists() and not alive(p):
-                shutil.rmtree(p, ignore_errors=True)
-            else:
-                until = time.monotonic() + 5
-                while p.exists() and time.monotonic() < until:
-                    time.sleep(0.12)
+            try:
+                if p.exists() and not alive(p):
+                    workspace_sync.release_project(p)
+                    shutil.rmtree(p)
+            except FileNotFoundError:
                 if p.exists():
-                    raise ValueError("Удаление рабочей копии ещё выполняется. Повтори завершение.")
+                    raise
+            until = time.monotonic() + (15 if op == "delete-session" else 5)
+            while p.exists() and time.monotonic() < until:
+                time.sleep(0.12)
+            if p.exists():
+                raise ValueError("Удаление рабочей копии ещё выполняется. Повтори завершение.")
         result = {"ok": True}
     else:
         result = rpc(op, p, bounded_json())

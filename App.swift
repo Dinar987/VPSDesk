@@ -1,9 +1,10 @@
 import AppKit
+import UserNotifications
 import UniformTypeIdentifiers
 import WebKit
 
 final class Host: NSObject, NSApplicationDelegate, WKScriptMessageHandler, WKNavigationDelegate,
-  NSWindowDelegate
+  NSWindowDelegate, UNUserNotificationCenterDelegate
 {
   var window: NSWindow!
   var web: WKWebView!
@@ -13,6 +14,9 @@ final class Host: NSObject, NSApplicationDelegate, WKScriptMessageHandler, WKNav
   var output: FileHandle?
   let io = DispatchQueue(label: "desk.worker-input")
   var ready = false
+  var selectedChat: String?
+  var notificationChat: String?
+  var announcedMCPRequests = [String: String]()
   var buffer = Data()
   let testing = CommandLine.arguments.contains("--ui-test")
   static let supportedLanguages = ["ru", "en", "zh-Hans"]
@@ -67,8 +71,10 @@ final class Host: NSObject, NSApplicationDelegate, WKScriptMessageHandler, WKNav
     ] {
       edit.addItem(withTitle: label, action: Selector(sel), keyEquivalent: key)
     }
+    terminal.bindClipboardMenu(edit)
   }
   func applicationDidFinishLaunching(_ note: Notification) {
+    if !testing { UNUserNotificationCenter.current().delegate = self }
     let config = WKWebViewConfiguration()
     config.websiteDataStore = .nonPersistent()
     config.userContentController.add(self, name: "desk")
@@ -76,10 +82,12 @@ final class Host: NSObject, NSApplicationDelegate, WKScriptMessageHandler, WKNav
     web = WKWebView(frame: .zero, configuration: config)
     terminal.web = web
     web.navigationDelegate = self
-    window = NSWindow(
+    let terminalWindow = TerminalWindow(
       contentRect: NSRect(x: 0, y: 0, width: 1160, height: 755),
       styleMask: [.titled, .closable, .miniaturizable, .resizable], backing: .buffered, defer: false
     )
+    terminalWindow.terminal = terminal
+    window = terminalWindow
     window.title = "VPS Desk"
     window.appearance = NSAppearance(named: .aqua)
     window.minSize = NSSize(width: 850, height: 565)
@@ -142,7 +150,73 @@ final class Host: NSObject, NSApplicationDelegate, WKScriptMessageHandler, WKNav
       }
     }
   }
+  func clearMCPNotice(chat: String) {
+    guard let request = announcedMCPRequests.removeValue(forKey: chat) else { return }
+    let center = UNUserNotificationCenter.current()
+    center.removePendingNotificationRequests(withIdentifiers: [request])
+    center.removeDeliveredNotifications(withIdentifiers: [request])
+  }
+  func isViewingChat(_ chat: String) -> Bool {
+    selectedChat == chat && NSApp.isActive && window.isVisible && !window.isMiniaturized
+  }
+  func updateMCPNotice(_ view: [String: Any]) {
+    guard !testing, let chat = view["id"] as? String, let mcp = view["mcp"] as? [String: Any] else { return }
+    guard view["status"] as? String == "open", let project = view["name"] as? String,
+      let prompt = mcp["request"] as? [String: Any], let request = prompt["id"] as? String,
+      let tool = prompt["tool"] as? String, let expires = prompt["expires"] as? TimeInterval,
+      expires > Date().timeIntervalSince1970 else {
+      clearMCPNotice(chat: chat)
+      return
+    }
+    guard announcedMCPRequests[chat] != request else { return }
+    clearMCPNotice(chat: chat)
+    guard !isViewingChat(chat) else { return }
+    announcedMCPRequests[chat] = request
+    let center = UNUserNotificationCenter.current()
+    let deadline = Date(timeIntervalSince1970: expires)
+    DispatchQueue.main.asyncAfter(deadline: .now() + deadline.timeIntervalSinceNow) {
+      if self.announcedMCPRequests[chat] == request { self.clearMCPNotice(chat: chat) }
+    }
+    center.requestAuthorization(options: [.alert]) { granted, _ in
+      DispatchQueue.main.async {
+        guard granted, self.announcedMCPRequests[chat] == request, deadline.timeIntervalSinceNow > 0 else { return }
+        guard !self.isViewingChat(chat) else {
+          self.clearMCPNotice(chat: chat)
+          return
+        }
+        let content = UNMutableNotificationContent()
+        content.title = self.localized("Агент ждёт подтверждения MCP")
+        content.body = project + " · " + tool
+        content.userInfo = ["chat": chat]
+        center.add(UNNotificationRequest(identifier: request, content: content, trigger: nil))
+      }
+    }
+  }
+  func revealNotificationChat() {
+    guard ready, let chat = notificationChat else { return }
+    notificationChat = nil
+    window.deminiaturize(nil)
+    window.makeKeyAndOrderFront(nil)
+    NSApp.activate(ignoringOtherApps: true)
+    web.callAsyncJavaScript("await window.openMCPNotification(chat)", arguments: ["chat": chat],
+                            in: nil, in: .page, completionHandler: nil)
+  }
+  func userNotificationCenter(_ center: UNUserNotificationCenter, willPresent notification: UNNotification,
+                              withCompletionHandler completion: @escaping (UNNotificationPresentationOptions) -> Void) {
+    completion([.banner, .list])
+  }
+  func userNotificationCenter(_ center: UNUserNotificationCenter, didReceive response: UNNotificationResponse,
+                              withCompletionHandler completion: @escaping () -> Void) {
+    guard response.actionIdentifier == UNNotificationDefaultActionIdentifier,
+      let chat = response.notification.request.content.userInfo["chat"] as? String else { completion(); return }
+    DispatchQueue.main.async {
+      self.notificationChat = chat
+      self.revealNotificationChat()
+      completion()
+    }
+  }
   func deliver(_ value: [String: Any]) {
+    if let view = value["value"] as? [String: Any] { updateMCPNotice(view) }
     web.callAsyncJavaScript(
       "window.deskReceive(payload)", arguments: ["payload": value], in: nil, in: .page,
       completionHandler: nil)
@@ -150,11 +224,22 @@ final class Host: NSObject, NSApplicationDelegate, WKScriptMessageHandler, WKNav
   func userContentController(
     _ controller: WKUserContentController, didReceive message: WKScriptMessage
   ) {
-    guard message.frameInfo.isMainFrame, let q = message.body as? [String: Any],
+    if !message.frameInfo.isMainFrame {
+      terminal.updateClipboardFocus(message)
+      return
+    }
+    guard let q = message.body as? [String: Any],
       let req = q["req"] as? Int, let op = q["op"] as? String
     else { return }
     var payload = q["params"] as? [String: Any] ?? [:]
     var next = op
+    if op == "view", payload["opened"] as? Bool == true { selectedChat = payload["id"] as? String }
+    if op == "notifications-ready" {
+      ready = true
+      revealNotificationChat()
+      deliver(["req": req, "ok": true, "value": true])
+      return
+    }
     if ["terminal-open", "terminal-input", "terminal-resize", "terminal-detach"].contains(op) {
       do {
         guard let python = backend?.executableURL, let resources = Bundle.main.resourceURL else {
@@ -236,13 +321,44 @@ final class Host: NSObject, NSApplicationDelegate, WKScriptMessageHandler, WKNav
       deliver(["req": req, "ok": true, "value": value])
       return
     } else if ![
-      "home", "create", "view", "tick", "send", "cancel", "permit", "snapshot", "changes", "detail",
+      "home", "create", "view", "project-removal", "delete-project", "tick", "send", "cancel", "permit", "snapshot", "changes", "detail",
       "apply", "grant", "revoke", "finish", "limits", "mcp", "retry", "desktop", "discard", "vnc",
-      "setup-scan", "setup-begin", "setup-status", "clipboard-shortcuts", "models", "new-chat", "select-agent", "confirm-files",
+      "sync-toggle", "setup-scan", "setup-begin", "setup-status", "clipboard-shortcuts", "models", "new-chat", "select-agent", "confirm-files",
       "downloads-list", "downloads-save", "downloads-status", "decline-log", "end-cli",
       "mcp-sources", "mcp-tools", "mcp-save", "mcp-remove", "mcp-allow", "mcp-deny",
     ].contains(op) {
       return
+    }
+    if op == "delete-project" {
+      guard let plan = payload["plan"] as? [String: Any], let root = plan["root"] as? String,
+            let chats = plan["chats"] as? [String], let folders = plan["folders"] as? [String: [String]] else {
+        deliver(["req": req, "ok": false, "error": localized("Список чатов изменился.")])
+        return
+      }
+      let alert = NSAlert()
+      alert.alertStyle = .warning
+      alert.messageText = String(format: localized("Удалить проект «%@»?"), (root as NSString).lastPathComponent)
+      alert.informativeText = root + "\n\n" + String(format: localized("Чатов в проекте: %ld."), chats.count)
+        + " " + localized("Агенты во всех чатах проекта остановятся, сообщения в очереди будут отменены. Терминалы проекта закроются вместе с запущенными в них командами.")
+        + " " + localized("Удалятся история чатов, снимки VPS Desk и временные рабочие копии на VPS, включая непринятые правки. Исходная папка на Mac сохранится.")
+      let paths = Set(folders.values.compactMap { parts in
+        parts.count == 2 ? parts[0] + " · ~/" + parts[1] : nil
+      })
+      if !paths.isEmpty {
+        alert.informativeText += "\n\n" + localized("Постоянные папки на VPS") + "\n" + paths.sorted().joined(separator: "\n")
+        alert.showsSuppressionButton = true
+        alert.suppressionButton?.title = localized("Также удалить эти папки целиком, включая Git и все файлы")
+        alert.suppressionButton?.state = .off
+      }
+      alert.addButton(withTitle: localized("Отмена"))
+      alert.addButton(withTitle: localized("Удалить проект"))
+      alert.buttons[0].keyEquivalent = "\r"
+      alert.buttons[1].hasDestructiveAction = true
+      guard alert.runModal() == .alertSecondButtonReturn else {
+        deliver(["req": req, "ok": false, "error": "Отменено"])
+        return
+      }
+      payload["deleteFolders"] = alert.suppressionButton?.state == .on
     }
     if ["apply", "finish", "grant", "discard", "end-cli", "mcp-save", "mcp-allow"].contains(op) {
       let a = NSAlert()

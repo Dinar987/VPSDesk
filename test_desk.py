@@ -2,6 +2,7 @@
 
 import os
 import io
+import json
 import sqlite3
 import tempfile
 import time
@@ -72,6 +73,48 @@ class LocalTests(unittest.TestCase):
         self.addCleanup(mock.stop)
         self.preview = desk.preview(self.root)
         self.sid = desk.create(self.preview["token"], ["main.py"])["id"]
+
+    def test_creation_reports_pack_and_upload_even_when_connection_needs_retry(self):
+        events = []
+        req = desk.dispatch("preview", {"path": str(self.root)}, progress=events.append)
+        with patch.object(desk, "remote", side_effect=ValueError("offline")):
+            result = desk.dispatch("create", {"token": req["token"], "files": ["main.py"]}, progress=events.append)
+        self.assertIn("warning", result)
+        self.assertEqual([e["stage"] for e in events], ["scan", "prepare", "upload"])
+        self.assertEqual(events[1]["files"], 1)
+        self.assertGreater(events[2]["bytes"], 0)
+        events.clear()
+        desk.dispatch("retry", {"id": result["id"]}, progress=events.append)
+        self.assertEqual([e["stage"] for e in events], ["upload"])
+        self.assertEqual(desk.session(result["id"])["status"], "open")
+
+    def test_claude_limits_read_cli_usage_without_a_prompt(self):
+        auth = SimpleNamespace(stdout='{"loggedIn":true}')
+        data = {"session": {"model_usage": {}}, "rate_limits": {
+            "five_hour": {"utilization": 0.5, "resets_at": "2030-01-01T00:00:00Z"},
+            "seven_day": {"utilization": 0, "resets_at": None}, "extra_usage": {"fixture": True}}}
+        reply = {"type": "control_response", "response": {"request_id": "quota", "subtype": "success", "response": data}}
+        with patch.object(remote.subprocess, "run", side_effect=[auth, SimpleNamespace(stdout=json.dumps(reply))]) as run:
+            result = remote.inspect_claude_limits()
+        request = json.loads(run.call_args.kwargs["input"])
+        self.assertEqual(request["type"], "control_request")
+        self.assertEqual(request["request"], {"subtype": "get_usage", "skip_behaviors": True})
+        q = result["claudeQuota"]
+        self.assertEqual(set(q), {"five_hour", "seven_day", "observed"})
+        self.assertEqual(q["five_hour"], {"used_percentage": 0.5, "resets_at": 1893456000})
+        self.assertEqual(q["seven_day"], {"used_percentage": 0})
+
+    def test_quota_falls_back_only_when_live_usage_is_missing(self):
+        old = {"rateLimitType": "five_hour", "status": "allowed", "observed": 1}
+        desk.DB.execute("UPDATE sessions SET quota=? WHERE id=?", (json.dumps(old), self.sid))
+        for live in ({"claudeQuota": {"five_hour": {"used_percentage": 100}}}, {"claudeLogin": False},
+                     {"claudePlanUnavailable": True}):
+            with patch.object(desk, "remote", return_value=dict(live)):
+                self.assertEqual(desk.dispatch("limits", {}), live)
+        with patch.object(desk, "remote", return_value={"claudeLogin": True}):
+            cached = desk.dispatch("limits", {})
+        self.assertEqual(cached["claudeQuota"], old)
+        self.assertTrue(cached["claudeCached"])
 
     def test_individual_file_decisions_cover_only_the_reviewed_chat(self):
         fixture = "-----BEGIN " + "PRIVATE KEY-----\nfixture marker only"

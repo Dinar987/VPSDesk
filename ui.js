@@ -90,6 +90,7 @@ let serverName = "", chatLimit = 400,
   picking = null,
   picked = new Set(),
   review = null,
+  capturing = false,
   snapshotSeq = null,
   selection = new Map(),
   focusFile = null,
@@ -102,16 +103,17 @@ const fmt = (n) =>
 const timeLabel = (t) => new Date(t * 1000).toLocaleTimeString(window.vpsDeskLanguage, { hour: "2-digit", minute: "2-digit" });
 const uuid = () =>
   Array.from(crypto.getRandomValues(new Uint8Array(16)), (b) => b.toString(16).padStart(2, "0")).join("");
-function call(op, params = {}) {
+function call(op, params = {}, onProgress = null) {
   return new Promise((resolve, reject) => {
     const req = ++number;
-    pending.set(req, { resolve, reject });
+    pending.set(req, { resolve, reject, onProgress });
     window.webkit.messageHandlers.desk.postMessage({ req, op, params });
   });
 }
 window.deskReceive = (p) => {
   const c = pending.get(p.req);
   if (!c) return;
+  if (p.progress) { c.onProgress?.(p.progress); return; }
   pending.delete(p.req);
   p.ok ? c.resolve(p.value) : c.reject(new Error(p.error || "Ошибка"));
 };
@@ -194,8 +196,16 @@ function drawSide() {
   for (const s of all) {
     if (!paths.has(s.path)) {
       paths.add(s.path);
-      sideButton(projects, "folder", s.name, s.path, active.path === s.path,
+      const row = el("div", "projectRow");
+      projects.append(row);
+      sideButton(row, "folder", s.name, s.path, active.path === s.path,
         s.path === active.path ? active.id : s.id);
+      const remove = el("button", "removeProject");
+      remove.append(icon("trash"));
+      remove.title = t("Удалить проект", "Delete project", "删除项目") + " · " + s.name;
+      remove.setAttribute("aria-label", remove.title);
+      remove.onclick = action(() => removeProject(s));
+      row.append(remove);
     }
     if (s.path !== active.path) continue;
     const label = chatTitle(s);
@@ -204,6 +214,42 @@ function drawSide() {
     sideButton(sessions, "bubble.left", label, [label, sessionDate(s), status || states[s.phase]].join(" · "),
       s.id === id, s.id, activity);
   }
+}
+async function removeProject(project) {
+  const plan = await call("project-removal", {id: project.id});
+  note(() => t("Удаление проекта…", "Deleting project…", "正在删除项目…"));
+  try {
+    await call("delete-project", {id: project.id, plan});
+  } catch (error) {
+    note("");
+    await refresh();
+    throw error;
+  }
+  for (const sid of plan.chats) {
+    history.delete(sid);
+    drafts.delete(sid);
+    for (const agent of ["claude", "agy"]) modelSelections.delete(sid + "/" + agent);
+  }
+  const removedActive = plan.chats.includes(id);
+  if (removedActive) {
+    stopCLI();
+    id = task = review = currentDetail = focusFile = snapshotSeq = null;
+    selection.clear();
+    $("#prompt").value = "";
+    $("#messages").replaceChildren();
+    $("#diffpane").replaceChildren();
+    $("#chatFiles").replaceChildren();
+  }
+  await refresh();
+  if (removedActive && all.length) await openTask(all[0].id);
+  if (!all.length) {
+    $("#workspace").hidden = $("#crumbSession").hidden = $("#quotaBtn").hidden = true;
+    $("#chatQuota").hidden = true;
+    $("#home").hidden = false;
+    $("#location").textContent = uiLabel("Проекты");
+    $("#location").title = "";
+  }
+  note(() => t("Проект удалён", "Project deleted", "项目已删除") + " · " + project.name);
 }
 async function openTask(sid) {
   stopCLI();
@@ -220,6 +266,7 @@ async function openTask(sid) {
   chatLimit = 400;
   $("#discard").hidden = true;
   task = null;
+  $("#workspaceSync").hidden = true;
   $("#logApproval").hidden = true;
   $("#mcpOpen").hidden = $("#mcpAsk").hidden = true;
   review = null;
@@ -235,7 +282,7 @@ async function openTask(sid) {
   $("#chatFiles").replaceChildren();
   $("#messages").replaceChildren();
   chatFingerprint = "";
-  $("#workspace").hidden = false;
+  $("#workspace").hidden = $("#quotaBtn").hidden = false;
   $("#home").hidden = true;
   $("#diffpane").replaceChildren(el("div", "empty", uiLabel("Выбери файл для сравнения.")));
   $("#projectTitle").textContent = chatTitle(current);
@@ -285,6 +332,7 @@ function update(v) {
     return;
   }
   task = v;
+  renderWorkspaceSync(v);
   $("#projectTitle").textContent = chatTitle(s);
   $("#location").textContent = v.name;
   $("#location").title = v.path;
@@ -312,7 +360,7 @@ function update(v) {
   if (v.phase === "terminal") $("#send").title = uiLabel("Сначала выйди из CLI в терминале этой задачи.");
   $("#agent").disabled = v.status !== "open" || v.phase !== "ready" || !!v.outbox;
   updateModels();
-  $("#capture").disabled = v.status !== "open" || !["ready", "terminal"].includes(v.phase);
+  renderReviewControls();
   renderCLI();
   $("#grant").disabled = v.status !== "open";
   $("#prompt").disabled = v.status !== "open";
@@ -490,12 +538,13 @@ function setTab(t, path = null) {
     x.setAttribute("aria-pressed", String(active));
   });
   for (const k of ["chat", "terminal", "review", "logs"]) $("#" + k).hidden = k !== t;
+  if (task) renderWorkspaceSync(task);
   if (t === "terminal") renderCLI();
-  $("#quotaBtn").hidden = t !== "chat";
   $("#sessionActions").open = false;
-  if (t === "review" && review?.files.length && (path || !focusFile)) {
+  if (t !== "review" || capturing) return;
+  if (review?.files.length && (path || !focusFile)) {
     showFile(path || review.files[0].path).catch((e) => note(e.message));
-  } else if (t === "review" && task?.review && !review) loadChanges(false).catch((e) => note(e.message));
+  } else if (task?.review && !review) loadChanges(false).catch((e) => note(e.message));
 }
 $$(".tab").forEach((b) => (b.onclick = () => setTab(b.dataset.tab)));
 document.addEventListener("click", (e) => {
@@ -507,10 +556,68 @@ document.addEventListener("keydown", (e) => {
     $("#sessionActions summary").focus();
   }
 });
+function renderWorkspaceSync(v) {
+  const sync = v.workspace;
+  $("#workspaceSync").hidden = v.status !== "open" || (!sync && tab !== "review");
+  if ($("#workspaceSync").hidden) return;
+  $("#syncEnabled").checked = !!sync?.enabled;
+  $("#syncFolder").textContent = sync?.folder ? "~/" + sync.folder :
+    t("Рабочая копия этого чата", "This chat’s working copy", "此聊天的工作副本");
+  const labels = {
+    conflict: t("Конфликт с версией на VPS", "Conflicts with the VPS version", "与 VPS 版本冲突"),
+    missing: t("Удалён на Mac, сохранён на VPS", "Removed on Mac, kept on VPS", "已在 Mac 删除，VPS 版本保留"),
+    sensitive: t("Пропущен при проверке на секреты", "Skipped by the secret check", "因敏感信息已跳过"),
+    unreadable: t("Не удалось прочитать файл", "Could not read the file", "无法读取文件"),
+  };
+  const lines = Object.entries(sync?.problems || {}).map(([n, issue]) => labels[issue] + " · " + n);
+  if (sync?.error) lines.unshift(sync.error);
+  if (!lines.length && sync?.enabled && sync.lastCheck)
+    lines.push(t("Проверено", "Checked", "已检查") + " · " + timeLabel(sync.lastCheck));
+  const text = lines.join("\n");
+  if ($("#syncStatus").textContent !== text) $("#syncStatus").textContent = text;
+}
+$("#syncEnabled").onchange = async (e) => {
+  const box = e.target, sid = id;
+  box.disabled = true;
+  try {
+    const v = await call("sync-toggle", {id: sid, enabled: box.checked});
+    if (sid === id) update(v);
+  } catch (error) {
+    if (sid === id && task) renderWorkspaceSync(task);
+    note(error.message);
+  } finally { box.disabled = false; }
+};
+$("#linkWorkspace").onchange = () => {
+  $("#folderOptions").hidden = !$("#linkWorkspace").checked;
+  pickCount();
+};
+$("#remoteFolder").oninput = pickCount;
+function showProjectProgress(title, event) {
+  const panel = $("#projectProgress");
+  const stages = {
+    scan: t("Читаем список файлов на Mac…", "Reading the file list on your Mac…", "正在读取 Mac 上的文件列表…"),
+    prepare: t("Проверяем файлы и собираем снимок на Mac…", "Checking files and preparing the snapshot on your Mac…", "正在检查文件并在 Mac 上创建快照…"),
+    upload: t("Передаём снимок и создаём рабочую копию на VPS…", "Sending the snapshot and creating the VPS working copy…", "正在传输快照并在 VPS 上创建工作副本…"),
+    open: t("Открываем чат…", "Opening the chat…", "正在打开聊天…"),
+  };
+  $("#projectProgressTitle").textContent = title;
+  let detail = stages[event.stage];
+  if (event.files !== undefined) detail += " · " + t("Файлов", "Files", "文件数") + ": " + event.files;
+  if (event.bytes !== undefined) detail += " · " + t("Архив", "Archive", "压缩包") + ": " + fmt(event.bytes);
+  $("#projectProgressStep").textContent = detail;
+  panel.hidden = false;
+}
+
 async function pick() {
-  const p = await call("pick");
+  let p;
+  try {
+    p = await call("pick", {}, event => showProjectProgress(t("Открываем папку проекта", "Opening the project folder", "正在打开项目文件夹"), event));
+  } finally { $("#projectProgress").hidden = true; }
   if (!p) return;
   picking = p;
+  $("#linkWorkspace").checked = false;
+  $("#folderOptions").hidden = true;
+  $("#remoteFolder").value = "projects/" + p.name;
   picked = new Set(p.files.filter((f) => f.selected).map((f) => f.path));
   $("#pickTitle").textContent = p.name;
   $("#pickPath").textContent = p.path + uiLabel(" · отметь файлы для рабочей копии");
@@ -554,7 +661,9 @@ function drawPick() {
 function pickCount() {
   const size = picking.files.reduce((s, f) => s + (picked.has(f.path) ? f.size : 0), 0);
   $("#pickCount").textContent = picked.size + uiLabel(" файлов · ") + fmt(size);
-  $("#start").disabled = !picked.size || size > 240 * 1024 * 1024;
+  const linked = $("#linkWorkspace").checked;
+  $("#start").disabled = !picked.size || size > 240 * 1024 * 1024 || (linked && !$("#remoteFolder").value.trim());
+  $("#start").textContent = linked ? t("Подключить папку", "Connect folder", "连接文件夹") : uiLabel("Создать копию на VPS");
 }
 $("#new").onclick = $("#homeNew").onclick = action(() => serverName ? pick() : openSetup());
 function chooseFlaggedFiles(review) {
@@ -590,25 +699,30 @@ function chooseFlaggedFiles(review) {
     dialog.showModal();
   });
 }
-async function reviewCopy(result) {
-  while (result.fileReview) {
-    note("");
-    const {token} = result.fileReview;
-    const include = await chooseFlaggedFiles(result.fileReview);
-    result = await call("confirm-files", {token, include});
-    if (include === null) return null;
-  }
-  return result;
+async function createAndOpen(op, params, name) {
+  const title = (op === "new-chat" ? t("Создаём чат", "Creating a chat", "正在创建聊天")
+    : t("Создаём проект", "Creating project", "正在创建项目")) + " · " + name;
+  const report = event => showProjectProgress(title, event);
+  report({stage: op === "retry" ? "upload" : "prepare", files: params.files?.length});
+  try {
+    let result = await call(op, params, report);
+    while (result.fileReview) {
+      $("#projectProgress").hidden = true;
+      const {token} = result.fileReview;
+      const include = await chooseFlaggedFiles(result.fileReview);
+      if (include !== null) report({stage: "prepare"});
+      result = await call("confirm-files", {token, include}, report);
+      if (include === null) return false;
+    }
+    report({stage: "open"});
+    await refresh();
+    await openTask(result.id || params.id);
+    note(result.warning || (() => t("Рабочая копия готова на VPS", "Working copy ready on the VPS", "VPS 工作副本已就绪") + " · " + name));
+    return true;
+  } finally { $("#projectProgress").hidden = true; }
 }
 $("#newChat").onclick = action(async () => {
-  if (!id) return;
-  note("Открываю новый чат…");
-  const r = await reviewCopy(await call("new-chat", { id }));
-  if (!r) return;
-  await refresh();
-  await openTask(r.id);
-  note(r.warning || "");
-  $("#prompt").focus();
+  if (id && await createAndOpen("new-chat", {id}, all.find(s => s.id === id).name)) $("#prompt").focus();
 });
 $("#dismiss").onclick = () => $("#picker").close();
 $("#pickFilter").oninput = () => {
@@ -626,12 +740,9 @@ $("#pickNone").onclick = () => {
 $("#start").onclick = action(async () => {
   const v = picking;
   $("#picker").close();
-  note("Отправляю выбранные файлы…");
-  const r = await reviewCopy(await call("create", { token: v.token, files: Array.from(picked) }));
-  if (!r) { $("#picker").showModal(); return; }
-  await refresh();
-  await openTask(r.id);
-  note(r.warning || "");
+  const created = await createAndOpen("create", {token: v.token, files: Array.from(picked),
+    workspace: $("#linkWorkspace").checked ? $("#remoteFolder").value.trim() : ""}, v.name);
+  if (!created) $("#picker").showModal();
 });
 async function openScreen() {
   const result = await call("vnc");
@@ -646,9 +757,7 @@ $("#flow").onclick = action(() => openDesktop("flow"));
 $("#send").onclick = action(async () => {
   if (!task) return;
   if (task.status === "upload") {
-    await call("retry", { id });
-    await refresh();
-    return openTask(id);
+    return createAndOpen("retry", {id}, all.find(s => s.id === id).name);
   }
   const t = $("#prompt").value.trim();
   if (!t) { $("#prompt").focus(); return; }
@@ -705,31 +814,22 @@ $("#discard").onclick = action(async () => {
   await openTask(id);
   note("Рабочая копия на VPS удалена.");
 });
-function quotaInfo(q) {
-  if (!q) return uiLabel("Claude Code · данные появятся после ответа агента");
-  if (q.five_hour || q.seven_day) {
-    return ["five_hour", "seven_day"]
-      .filter((k) => q[k])
-      .map(
-        (k) =>
-          (k === "five_hour" ? uiLabel("Claude · 5 часов") : uiLabel("Claude · 7 дней")) +
-          uiLabel(" · использовано ") +
-          (q[k].used_percentage ?? "—") +
-          "%" +
-          (q[k].resets_at ? uiLabel(" · сброс ") + new Date(q[k].resets_at * 1000).toLocaleString(window.vpsDeskLanguage) : ""),
-      )
-      .join("\n");
+function claudeWindows(q) {
+  if (!q) return [];
+  const windows = [];
+  for (const [key, period] of [["five_hour", "5 ч"], ["seven_day", "7 д"]]) {
+    const event = q.rateLimitType === key;
+    if (!q[key] && !event) continue;
+    const used = q[key]?.used_percentage ?? (event && Number.isFinite(q.utilization) ? 100 * q.utilization : null);
+    windows.push({ name: "Claude · " + uiLabel(period), remaining: Number.isFinite(used) ? 100 - used : null,
+      reset: q[key]?.resets_at ?? q.resetsAt, status: event ? q.status : null });
   }
-  return (
-    "Claude · " +
-    (q.rateLimitType || uiLabel("лимит")) +
-    " · " +
-    (q.status || uiLabel("обновлено")) +
-    (typeof q.utilization === "number" ? " · " + Math.round(q.utilization * 100) + "%" : "") +
-    (q.resetsAt ? uiLabel(" · сброс ") + new Date(q.resetsAt * 1000).toLocaleString(window.vpsDeskLanguage) : "")
-  );
+  if (!windows.length && q.rateLimitType)
+    windows.push({ name: "Claude · " + q.rateLimitType, remaining: Number.isFinite(q.utilization) ? 100 * (1 - q.utilization) : null,
+      reset: q.resetsAt, status: q.status });
+  return windows;
 }
-function formatAgy(value) {
+function agyWindows(value) {
   const rows = [];
   function walk(node, label, depth) {
     if (!node || typeof node !== "object" || depth > 8) return;
@@ -738,46 +838,77 @@ function formatAgy(value) {
       return;
     }
     const name = node.displayName || node.display_name || node.label || node.model || node.name || label;
-    const fields = Object.entries(node),
-      remaining = fields.find(
-        ([k, v]) =>
-          typeof v === "number" && /remaining.?fraction|remaining.?percent|percent.?remaining/i.test(k),
-      );
+    const fields = Object.entries(node), remaining = fields.find(
+      ([k, v]) => Number.isFinite(v) && /remaining.?fraction|remaining.?percent|percent.?remaining/i.test(k));
     if (remaining) {
-      const [k, v] = remaining,
-        pct = /fraction/i.test(k) ? Math.round(v * 100) : Math.round(v);
-      const reset = node.resetTime || node.reset_time || node.resetsAt || node.resetAt;
-      const date = reset ? new Date(typeof reset === "number" && reset < 1e12 ? reset * 1000 : reset) : null;
-      rows.push(
-        String(name || uiLabel("Квота")) +
-          uiLabel(" · осталось ") +
-          pct +
-          "%" +
-          (date && !isNaN(date) ? uiLabel(" · сброс ") + date.toLocaleString(window.vpsDeskLanguage) : ""),
-      );
+      const [k, v] = remaining;
+      rows.push({ name: String(name || "Antigravity"), remaining: /fraction/i.test(k) ? v * 100 : v,
+        reset: node.resetTime || node.reset_time || node.resetsAt || node.resetAt });
     }
     for (const [k, v] of fields)
       if (v && typeof v === "object") walk(v, typeof name === "string" && name ? name : k, depth + 1);
   }
   walk(value, "", 0);
-  return rows.length ? rows.join("\n") : JSON.stringify(value, null, 2).slice(0, 3500);
+  return rows;
+}
+function displayWindow(row) {
+  const raw = row.reset;
+  const reset = raw ? new Date(typeof raw === "number" && raw < 1e12 ? raw * 1000 : raw) : null;
+  const expired = reset && reset.getTime() <= Date.now();
+  const remaining = !expired && Number.isFinite(row.remaining) && row.remaining >= 0 && row.remaining <= 100
+    ? row.remaining : null;
+  const pct = remaining === null ? "—" : remaining.toLocaleString(window.vpsDeskLanguage, { maximumFractionDigits: 1 }) + "%";
+  let detail = row.name;
+  if (remaining !== null) detail += uiLabel(" · осталось ") + pct;
+  else if (expired) detail += " · " + uiLabel("Период завершён");
+  else detail += " · " + uiLabel("Процент недоступен");
+  if (row.status && !expired) {
+    const statuses = { allowed: "Доступен", allowed_warning: "Близко к лимиту", rejected: "Лимит исчерпан" };
+    detail += " · " + uiLabel(statuses[row.status] || row.status);
+  }
+  if (reset && Number.isFinite(reset.getTime()))
+    detail += uiLabel(" · сброс ") + reset.toLocaleString(window.vpsDeskLanguage);
+  return { name: row.name, remaining, pct, detail };
+}
+function quotaMeter(row, label) {
+  const meter = el("span", "quotaMeter");
+  const ring = el("span", "quotaRing");
+  ring.setAttribute("aria-hidden", "true");
+  if (row?.remaining != null) ring.style.setProperty("--remaining", row.remaining + "%");
+  else ring.classList.add("unknown");
+  const name = label || row.name;
+  meter.title = row?.detail || name + " · " + uiLabel("Процент недоступен");
+  meter.append(ring, el("span", "meterName", name), el("strong", "", row?.pct || "—"));
+  return meter;
 }
 function renderQuota() {
+  const meters = $("#quotaMeters");
+  meters.replaceChildren();
   if (!serverName) {
     $$(".quotaDetails").forEach((box) => box.textContent = uiLabel("Для запроса лимитов подключи VPS."));
     $$(".loginActions").forEach((box) => box.replaceChildren());
     return;
   }
-  let rows = [];
-  rows.push(
-    lastLimits?.claudeLogin === false
-      ? uiLabel("Claude Code · для входа выполни claude auth login на VPS")
-      : quotaInfo(task?.quota || lastLimits?.claudeQuota),
-  );
-  if (lastLimits?.agy) {
-    const v = lastLimits.agy;
-    rows.push("Antigravity\n" + formatAgy(v));
-  } else rows.push(appMessage(lastLimits?.agyError) || uiLabel("Antigravity · обнови квоту"));
+  const q = lastLimits?.claudeQuota;
+  const claude = claudeWindows(q).map(displayWindow);
+  const agy = agyWindows(lastLimits?.agy).map(displayWindow);
+  if (claude.length) meters.append(...claude.map(row => quotaMeter(row)));
+  else meters.append(quotaMeter(null, "Claude"));
+  // The tightest Antigravity window goes in the sidebar. Details list all models and windows.
+  const tightest = agy.reduce((best, row) =>
+    row.remaining != null && (!best || row.remaining < best.remaining) ? row : best, null);
+  meters.append(quotaMeter(tightest || agy[0], "Antigravity"));
+  const rows = claude.map(row => row.detail);
+  if (claude.length && claude.every(row => row.remaining === null))
+    rows.push(uiLabel("Текущий лимит можно проверить командой /usage в Claude."));
+  if (lastLimits?.claudeCached && q?.observed)
+    rows.push(uiLabel("Данные сеанса от ") + new Date(q.observed * 1000).toLocaleString(window.vpsDeskLanguage));
+  if (!claude.length)
+    rows.push(lastLimits?.claudeLogin === false ? uiLabel("Claude Code · для входа выполни claude auth login на VPS")
+      : lastLimits ? uiLabel("Claude · процент недоступен. Подробнее в /usage.") : uiLabel("Получаю данные от CLI…"));
+  if (agy.length) rows.push(...agy.map(row => /antigravity/i.test(row.name) ? row.detail : "Antigravity · " + row.detail));
+  else if (lastLimits?.agy) rows.push("Antigravity · " + uiLabel("Процент недоступен") + "\n" + JSON.stringify(lastLimits.agy, null, 2).slice(0, 3500));
+  else rows.push(appMessage(lastLimits?.agyError) || uiLabel("Antigravity · обнови квоту"));
   for (const box of $$(".loginActions")) {
     box.replaceChildren();
     for (const [target, label, show] of [
@@ -792,18 +923,15 @@ function renderQuota() {
   }
   if (lastLimits?.at) rows.push(uiLabel("Обновлено ") + timeLabel(lastLimits.at));
   $$(".quotaDetails").forEach((n) => (n.textContent = rows.join("\n")));
-  $("#quotaBtn").textContent = task?.quota?.five_hour
-    ? uiLabel("5 ч · ") + task.quota.five_hour.used_percentage + uiLabel("% использовано")
-    : uiLabel("Лимиты");
 }
-$$(".limits").forEach(
-  (b) =>
-    (b.onclick = action(async () => {
-      lastLimits = await call("limits");
-      lastLimits.at = Date.now() / 1000;
-      renderQuota();
-    })),
-);
+async function refreshLimits() {
+  const server = serverName;
+  const result = await call("limits");
+  if (server !== serverName) return;
+  lastLimits = { ...result, at: Date.now() / 1000 };
+  renderQuota();
+}
+$$(".limits").forEach((button) => button.onclick = action(refreshLimits));
 $("#quotaBtn").onclick = () => {
   $("#chatQuota").hidden = !$("#chatQuota").hidden;
   $("#quotaBtn").setAttribute("aria-expanded", String(!$("#chatQuota").hidden));
@@ -840,22 +968,17 @@ function renderChatFiles() {
 $("#reviewFromChat").onclick = action(async () => {
   const canCapture = task?.status === "open" && task.phase === "ready" && !task.outbox;
   if (canCapture && !selection.size && (!review || (network !== false && snapshotSeq !== lastSeq(id)))) {
-    const button = $("#reviewFromChat");
-    button.disabled = true;
-    button.textContent = uiLabel("Получаю изменения…");
-    try { await loadChanges(true); }
+    try { await fetchChanges(); }
     catch (e) {
       if (!review) throw e;
       note(() => uiLabel("Открыт сохранённый снимок. Обновить его не удалось. ") + appMessage(e.message));
-    } finally {
-      button.disabled = false;
-      button.textContent = uiLabel("Проверить изменения");
     }
   }
   setTab("review");
 });
 let reviewRequest = 0;
 async function loadChanges(fresh) {
+  if (!fresh && capturing) return;
   const sid = id, request = ++reviewRequest, seq = lastSeq(id);
   const r = await call(fresh ? "snapshot" : "changes", { id: sid });
   if (id !== sid || request !== reviewRequest) return;
@@ -880,13 +1003,22 @@ async function loadChanges(fresh) {
   );
   if (tab === "review" && r.files.length) await showFile(focusFile || r.files[0].path);
 }
-$("#capture").onclick = action(() => loadChanges(true));
+async function fetchChanges() {
+  capturing = true;
+  renderReviewControls();
+  try {
+    await loadChanges(true);
+  } finally {
+    capturing = false;
+    renderReviewControls();
+  }
+}
+$("#capture").onclick = action(fetchChanges);
 $("#filter").oninput = drawFiles;
 function drawFiles() {
   const list = $("#changedFiles");
   list.replaceChildren();
   const files = review?.files || [];
-  $("#reviewCount").textContent = review ? files.length + uiLabel(" изменённых файлов") : "";
   let q = $("#filter").value.toLowerCase();
   for (const group of ["Код", "Тесты", "Сгенерированные"]) {
     const fs = files.filter((f) => f.group === group && f.path.toLowerCase().includes(q));
@@ -929,7 +1061,18 @@ function drawFiles() {
     }
     list.append(section);
   }
-  const applying = selection.size > 0;
+  renderReviewControls();
+}
+function renderReviewControls() {
+  $("#review").classList.toggle("capturing", capturing);
+  $("#capture").disabled = capturing || task?.status !== "open" || !["ready", "terminal"].includes(task.phase);
+  $("#reviewFromChat").disabled = capturing;
+  $("#reviewFromChat").textContent = uiLabel(capturing ? "Получаю изменения…" : "Проверить изменения");
+  const count = $("#reviewCount");
+  let status = review ? review.files.length + uiLabel(" изменённых файлов") : "";
+  if (capturing) status = uiLabel("Получаю изменения…");
+  if (count.textContent !== status) count.textContent = status;
+  const applying = !capturing && selection.size > 0;
   $("#apply").disabled = !applying;
   $("#apply").className = applying ? "primary" : "outline";
   $("#capture").className = applying ? "outline" : "primary";
@@ -1206,14 +1349,7 @@ async function init() {
   if (all.length) await openTask(all.find(s => s.id === lastChat)?.id || all[0].id);
   renderQuota();
   tick();
-  const quotas = () =>
-    serverName && call("limits")
-      .then((v) => {
-        lastLimits = { ...v, at: Date.now() / 1000 };
-        renderQuota();
-        conn(true);
-      })
-      .catch(() => conn(false));
+  const quotas = () => serverName && refreshLimits().then(() => conn(true)).catch(() => conn(false));
   quotas();
   if (!serverName && !all.length) await openSetup();
   setInterval(() => {
@@ -1231,5 +1367,6 @@ async function init() {
 init()
   .then(() => {
     document.body.dataset.ready = "yes";
+    return call("notifications-ready");
   })
   .catch((e) => note(e.message));

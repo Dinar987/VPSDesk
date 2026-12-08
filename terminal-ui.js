@@ -10,6 +10,8 @@ cliPalette.onchange = () => {
   call("set-terminal-palette", {value: cliPalette.value}).catch(error => note(error.message));
 };
 const sendFrame = msg => cliFrame.contentWindow.postMessage(msg, "*");
+const scrollLabels = () => sendFrame({term: "scroll-labels",
+  labels: ["В начало", "На страницу вверх", "Потяни для быстрой прокрутки", "На страницу вниз", "В конец"].map(label => uiLabel(label))});
 const statusCLI = text => {
   cliStatus = text;
   document.querySelector("#terminalStatus").textContent = uiLabel(text);
@@ -28,6 +30,11 @@ function renderCLI() {
   document.querySelector("#terminalStart").disabled = !!cli || !available;
   document.querySelector("#terminalStart").hidden = !!cli;
   document.querySelector("#terminalAgent").disabled = !!cli || !available;
+  if (task?.mcp?.terminalRestart && task.phase === "terminal") {
+    statusCLI("Чтобы подключить выбранные MCP, введи /exit и снова открой терминал.");
+  } else if (cliStatus === "Чтобы подключить выбранные MCP, введи /exit и снова открой терминал.") {
+    statusCLI("");
+  }
   if (tab === "terminal" && !cli) {
     const waiting = "Дождись завершения ответа в чате.", closed = "Терминал доступен в открытом чате.";
     if (!available) statusCLI(task?.status === "open" ? waiting : closed);
@@ -49,6 +56,7 @@ window.addEventListener("message", async e => {
   if (m.term === "loaded") {
     if (cliLoaded) return;
     cliLoaded = true;
+    scrollLabels();
     sendFrame({term: "palette", value: cliPalette.value});
     if (cli) sendFrame({term: "start", connection: cli.connection});
     return;
@@ -85,6 +93,7 @@ window.terminalOutput = (connection, b64) => {
     const match = /^VPSDESK-CLI (claude|agy)$/.exec(cli.greeting);
     if (!match) { window.terminalEnded(connection, 1); return; }
     cli.ready = true;
+    sendFrame({term: "ready", connection});
     document.querySelector("#terminalAgent").value = match[1];
     statusCLI("");
     bytes = bytes.subarray(cut + 1);
@@ -101,12 +110,13 @@ window.terminalEnded = (connection, code) => {
   const messages = {0: "Терминал отключён.", 80: "На VPS нужен tmux. Установи его командой sudo apt install tmux.",
     81: "Дождись завершения ответа в чате.", 82: "Выбранный CLI не установлен на VPS.",
     83: "Этот чат создан прежней версией. Открой новый чат для терминала.",
-    84: "Терминал доступен в открытом чате."};
+    84: "Терминал доступен в открытом чате.",
+    85: "Antigravity уже использует конфигурацию MCP проекта. Открой обычный чат для инструментов VPS Desk."};
   statusCLI(messages[code] || "Соединение прервано. Открой терминал ещё раз.");
   renderCLI();
 };
 document.querySelector("#terminalStart").onclick = openCLI;
-window.addEventListener("vpsdesk-languagechange", () => statusCLI(cliStatus));
+window.addEventListener("vpsdesk-languagechange", () => { statusCLI(cliStatus); scrollLabels(); });
 
 cliFrame.addEventListener("load", () => sendFrame({term: "probe"}));
 sendFrame({term: "probe"});

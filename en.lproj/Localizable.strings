@@ -37,3 +37,13 @@
 "С подтверждением" = "Ask each time";
 "Разрешить один вызов на Mac?" = "Allow this call on the Mac?";
 "Тот, у кого есть доступ к системной учётной записи чата на VPS, сможет читать её данные." = "Anyone with access to the chat’s operating system account on the VPS can read its data.";
+
+"Агент ждёт подтверждения MCP" = "Agent is waiting for MCP approval";
+"Список чатов изменился." = "The list of chats has changed.";
+"Удалить проект «%@»?" = "Delete project “%@”?";
+"Чатов в проекте: %ld." = "Chats in this project: %ld.";
+"Удалятся история чатов, снимки VPS Desk и временные рабочие копии на VPS, включая непринятые правки. Исходная папка на Mac сохранится." = "The chat history, VPS Desk snapshots and temporary VPS copies will be deleted, including changes you have not accepted. The original Mac folder will be kept.";
+"Постоянные папки на VPS" = "Persistent folders on the VPS";
+"Также удалить эти папки целиком, включая Git и все файлы" = "Also delete these folders, including Git and all files";
+"Удалить проект" = "Delete project";
+"Агенты во всех чатах проекта остановятся, сообщения в очереди будут отменены. Терминалы проекта закроются вместе с запущенными в них командами." = "Agents in all project chats will stop and queued messages will be cancelled. Project terminals and the commands running in them will stop.";

@@ -19,8 +19,10 @@ class ChatMCP:
             CREATE TABLE IF NOT EXISTS mcp_grants(sid TEXT,server TEXT,revision TEXT,config TEXT,
                 label TEXT,tools TEXT,modes TEXT,PRIMARY KEY(sid,server));
             CREATE TABLE IF NOT EXISTS mcp_turns(sid TEXT PRIMARY KEY,turn TEXT,bindings TEXT);
+            CREATE TABLE IF NOT EXISTS mcp_terminal_turns(sid TEXT,turn TEXT,bindings TEXT,PRIMARY KEY(sid,turn));
             CREATE TABLE IF NOT EXISTS mcp_receipts(sid TEXT,id TEXT,PRIMARY KEY(sid,id));
         """)
+        self.terminal_instances = {}
         self.waiting = {}
         self.results = {}
         self.catalogs = {}
@@ -77,7 +79,8 @@ class ChatMCP:
             self.results.pop(sid, None)
 
     def close(self, sid):
-        for table in ("mcp_grants", "mcp_turns", "mcp_receipts"):
+        self.terminal_instances.pop(sid, None)
+        for table in ("mcp_grants", "mcp_turns", "mcp_terminal_turns", "mcp_receipts"):
             self.db.execute("DELETE FROM " + table + " WHERE sid=?", (sid,))
         self.waiting.pop(sid, None)
         self.abort(sid)
@@ -87,13 +90,19 @@ class ChatMCP:
         q = self.waiting.get(sid)
         prompt = None
         if q and q["expires"] > time.time() and self.authority(sid, q):
-            prompt = {k: q[k] for k in ("id", "tool", "args", "server")}
-        return {"grants": [{"id": r["server"], "name": r["label"], "count": len(json.loads(r["modes"]))}
+            prompt = {k: q[k] for k in ("id", "tool", "args", "server", "expires")}
+        terminal = self.terminal_instances.get(sid)
+        row = self.db.execute("SELECT bindings FROM mcp_terminal_turns WHERE sid=? AND turn=?", (sid, terminal)).fetchone()
+        loaded = dict(json.loads(row[0]).values()) if row else {}
+        pending = bool(terminal) and any(loaded.get(g["server"]) != g["revision"] for g in
+                  self.db.execute("SELECT server,revision FROM mcp_grants WHERE sid=?", (sid,)))
+        return {"terminalRestart": pending, "grants": [{"id": r["server"], "name": r["label"], "count": len(json.loads(r["modes"]))}
                 for r in self.db.execute("SELECT * FROM mcp_grants WHERE sid=? ORDER BY label", (sid,))],
                 "request": prompt}
 
-    def bind(self, sid, turn):
-        row = self.db.execute("SELECT turn,bindings FROM mcp_turns WHERE sid=?", (sid,)).fetchone()
+    def bind(self, sid, turn, *, terminal=False):
+        table = "mcp_terminal_turns" if terminal else "mcp_turns"
+        row = self.db.execute("SELECT turn,bindings FROM " + table + " WHERE sid=? AND turn=?", (sid, turn)).fetchone()
         old = json.loads(row["bindings"]) if row and row["turn"] == turn else None
         grants = self.db.execute("SELECT * FROM mcp_grants WHERE sid=?", (sid,)).fetchall()
         configured = mcp_client.connections(self.data) if grants else {}
@@ -112,11 +121,15 @@ class ChatMCP:
         if len(json.dumps(manifest, ensure_ascii=False).encode()) > 360_000:
             raise ValueError("Слишком большой каталог MCP. Выбери меньше инструментов.")
         if old is None:
-            self.db.execute("INSERT OR REPLACE INTO mcp_turns VALUES(?,?,?)", (sid, turn, json.dumps(bindings)))
+            self.db.execute("INSERT OR REPLACE INTO " + table + " VALUES(?,?,?)", (sid, turn, json.dumps(bindings)))
         return manifest
 
     def authority(self, sid, q):
-        bound = self.db.execute("SELECT bindings FROM mcp_turns WHERE sid=? AND turn=?", (sid, q["turn"])).fetchone()
+        instance = self.terminal_instances.get(sid)
+        if instance and q["turn"] != instance:
+            return None
+        table = "mcp_terminal_turns" if instance else "mcp_turns"
+        bound = self.db.execute("SELECT bindings FROM " + table + " WHERE sid=? AND turn=?", (sid, q["turn"])).fetchone()
         binding = json.loads(bound[0]).get(q["server"]) if bound else None
         if not binding:
             return None

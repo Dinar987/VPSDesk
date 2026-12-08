@@ -15,13 +15,26 @@ def fail(message):
     return {"isError": True, "content": [{"type": "text", "text": message}]}
 
 
+def validate_manifest(manifest):
+    if (not isinstance(manifest, dict) or not manifest or any(
+            not re.fullmatch(r"desk_[A-Za-z0-9_-]{1,45}", server) or not isinstance(tools, list)
+            or any(not isinstance(t, dict) or not NAME.fullmatch(t.get("name", "")) for t in tools)
+            for server, tools in manifest.items())):
+        raise ValueError("Некорректный каталог MCP")
+
+
 def prepare(c):
     c.execute("""CREATE TABLE IF NOT EXISTS mcp_calls
               (id TEXT PRIMARY KEY,turn TEXT,server TEXT,tool TEXT,args TEXT,expires INT,result TEXT)""")
 
 
+def is_current(c, turn):
+    return not get(c, "close") and (get(c, "terminalInstance") == turn or
+           (get(c, "turn") == turn and get(c, "phase") == "running" and get(c, "cancel") != turn))
+
+
 def available(c, turn, server):
-    if get(c, "turn") != turn or get(c, "phase") != "running" or get(c, "cancel") == turn:
+    if not is_current(c, turn):
         return []
     return get(c, "mcp:" + turn, {}).get(server, [])
 
@@ -39,7 +52,7 @@ def invoke(c, turn, server, name, args):
         until = time.monotonic() + WAIT
         while time.monotonic() < until:
             row = c.execute("SELECT result FROM mcp_calls WHERE id=?", (ident,)).fetchone()
-            if not row or get(c, "cancel") == turn or get(c, "turn") != turn or get(c, "close"):
+            if not row or not is_current(c, turn):
                 return fail("The chat stopped this tool call.")
             if row[0] is not None:
                 return json.loads(row[0])

@@ -10,6 +10,7 @@ import re
 import shlex
 import shutil
 import signal
+import stat
 import struct
 import subprocess
 import sys
@@ -19,7 +20,9 @@ import time
 import uuid
 from pathlib import Path
 
-from providers import official
+from providers import official, project_servers
+import project_mcp
+from workspace_sync import project, release_project
 from remote import db, get, put, task
 
 PRIVATE_TOOLS = Path.home() / ".local/share/vps-desk/tools"
@@ -85,13 +88,70 @@ def active(folder):
                           stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=4).returncode == 0
 
 
+def stop_cli(folder):
+    """Stop this chat's private tmux server while holding the session DB write lock."""
+    socket = folder / "terminal.sock"
+    try:
+        info = socket.lstat()
+    except FileNotFoundError:
+        return
+    if not stat.S_ISSOCK(info.st_mode) or info.st_nlink != 1 or info.st_uid != os.getuid():
+        raise ValueError("Не удалось подтвердить сокет CLI этого чата.")
+    if not active(folder):
+        return
+    subprocess.run(command(folder) + ["kill-server"], timeout=5, stdin=subprocess.DEVNULL,
+                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    # The CLI can exit on its own between has-session and kill-server.
+    until = time.monotonic() + 2
+    while active(folder):
+        if time.monotonic() >= until:
+            raise ValueError("Не удалось закрыть CLI этого чата. Повтори попытку.")
+        time.sleep(0.05)
+
+
 def dimensions(cols, rows):
     if type(cols) is not int or type(rows) is not int or not (2 <= cols <= 600 and 1 <= rows <= 250):
         raise ValueError("Invalid terminal dimensions")
     return struct.pack("HHHH", rows, cols, 0, 0)
 
 
-def prepare(folder, agent, cols, rows, *, attach_only=False):
+def interactive_command(folder, agent, exe, instance, manifest):
+    config = folder / "terminal-mcp.json"
+    if not manifest or agent != "agy":
+        release_project(folder)
+        config.unlink(missing_ok=True)
+    if not manifest:
+        return [exe]
+    servers = project_servers(folder, instance, manifest)
+    if agent == "claude":
+        return [exe, "--mcp-config", json.dumps({"mcpServers": servers})]
+    # The workspace-scoped config is a link to task metadata, outside file snapshots.
+    # Never replace an existing project file or follow a project-controlled directory link.
+    agents = project(folder) / ".agents"
+    try:
+        agents.mkdir(mode=0o700, exist_ok=True)
+        fd = os.open(agents, os.O_DIRECTORY | os.O_NOFOLLOW)
+    except (FileExistsError, NotADirectoryError):
+        raise SystemExit(85) from None
+    try:
+        try:
+            os.symlink(str(config), "mcp_config.json", dir_fd=fd)
+        except FileExistsError:
+            try:
+                owned = os.readlink("mcp_config.json", dir_fd=fd) == str(config)
+            except OSError:
+                owned = False
+            if not owned:
+                raise SystemExit(85)
+        with tempfile.NamedTemporaryFile(mode="w", dir=folder, delete=False) as f:
+            json.dump({"mcpServers": servers}, f)
+        os.replace(f.name, config)
+    finally:
+        os.close(fd)
+    return [exe]
+
+
+def prepare(folder, agent, cols, rows, *, attach_only=False, expected=None, instance=None, manifest=None):
     if agent not in ("claude", "agy"):
         raise ValueError("Unknown agent")
     dimensions(cols, rows)
@@ -104,28 +164,41 @@ def prepare(folder, agent, cols, rows, *, attach_only=False):
             raise SystemExit(81)
         if active(folder):
             agent = get(con, "terminalAgent", agent)
+            instance = get(con, "terminalInstance")
+            if expected and instance != expected:
+                raise SystemExit(81)
         else:
-            if attach_only:
+            if attach_only or expected:
                 raise SystemExit(81)
             exe = official(agent)
             if not os.access(exe, os.X_OK):
                 raise SystemExit(82)
+            instance = instance or uuid.uuid4().hex
+            old = get(con, "terminalInstance")
+            if old and get(con, "mcp:" + old):
+                con.execute("DELETE FROM mcp_calls WHERE turn=?", (old,))
+                con.execute("DELETE FROM meta WHERE k=?", ("mcp:" + old,))
+            if manifest:
+                project_mcp.validate_manifest(manifest)
+                project_mcp.prepare(con)
+                put(con, "mcp:" + instance, manifest)
+            argv = interactive_command(folder, agent, exe, instance, manifest)
             subprocess.run(command(folder) + [
                 "-f", "/dev/null", "new-session", "-d", "-x", str(cols), "-y", str(rows),
-                "-s", "cli", "-c", str(folder / "project"), "/usr/bin/env",
+                "-s", "cli", "-c", str(project(folder)), "/usr/bin/env",
                 "TERM=tmux-256color", "COLORTERM=truecolor",
-                "PATH=" + str(Path.home() / ".local/bin") + ":" + os.environ.get("PATH", "/usr/bin:/bin"), exe,
+                "PATH=" + str(Path.home() / ".local/bin") + ":" + os.environ.get("PATH", "/usr/bin:/bin"), *argv,
                 ";", "set-option", "-g", "status", "off",
                 ";", "set-option", "-g", "prefix", "None",
                 ";", "set-option", "-as", "terminal-features", ",xterm-256color:RGB",
             ], check=True, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, timeout=8)
             put(con, "terminalAgent", agent)
-            put(con, "terminalInstance", uuid.uuid4().hex)
+            put(con, "terminalInstance", instance)
         put(con, "activity", time.time())
         con.execute("COMMIT")
     finally:
         con.close()
-    return agent
+    return agent, instance
 
 
 def relay(fd):
@@ -170,7 +243,9 @@ def main():
     sid, agent, width, height = sys.argv[1:5]
     folder = task(sid)
     cols, rows = int(width), int(height)
-    agent = prepare(folder, agent, cols, rows, attach_only=sys.argv[5:] == ["--attach-only"])
+    extra = sys.argv[5:]
+    expected = extra[1] if len(extra) == 2 and extra[0] == "--attach-instance" else None
+    agent, _ = prepare(folder, agent, cols, rows, attach_only=extra == ["--attach-only"], expected=expected)
     pid, fd = pty.fork()
     if pid == 0:
         try:

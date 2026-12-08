@@ -7,8 +7,8 @@
 <key>CFBundleIdentifier</key><string>local.dinar.vpsdesk</string>
 <key>CFBundleIconFile</key><string>VPSDesk</string>
 <key>CFBundlePackageType</key><string>APPL</string>
-<key>CFBundleShortVersionString</key><string>1.7.0</string>
-<key>CFBundleVersion</key><string>13</string>
+<key>CFBundleShortVersionString</key><string>1.7.4</string>
+<key>CFBundleVersion</key><string>17</string>
 <key>NSDownloadsFolderUsageDescription</key><string>VPS Desk saves the files you select on the VPS to Downloads/VPS Desk on this Mac.</string>
 <key>CFBundleDevelopmentRegion</key><string>en</string>
 <key>CFBundleLocalizations</key><array><string>ru</string><string>en</string><string>zh-Hans</string></array>

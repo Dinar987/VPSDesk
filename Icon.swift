@@ -17,7 +17,7 @@ func bitmap(_ side: Int, draw: (CGRect) -> Void) -> Data {
   return rep.representation(using: .png, properties: [:])!
 }
 
-for name in ["plus", "folder", "bubble.left", "desktopcomputer", "gearshape", "chevron.right", "chevron.down",
+for name in ["plus", "trash", "folder", "bubble.left", "desktopcomputer", "gearshape", "chevron.right", "chevron.down",
              "arrow.up.right", "arrow.down.to.line", "ellipsis", "paperplane", "person", "chevron.left.forwardslash.chevron.right", "doc"] {
   guard let symbol = NSImage(systemSymbolName: name, accessibilityDescription: nil) else {
     fatalError("Missing system symbol: \(name)")

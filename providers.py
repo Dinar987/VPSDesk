@@ -10,6 +10,7 @@ import threading
 import time
 import uuid
 from pathlib import Path
+from workspace_sync import project
 from remote import HERE, event, get, put
 
 
@@ -70,7 +71,7 @@ class Channel:
         env.pop("PYTHONPATH", None)
         self.proc = subprocess.Popen(
             args,
-            cwd=p / "project",
+            cwd=project(p),
             env=env,
             stdin=subprocess.PIPE,
             stdout=subprocess.PIPE,
@@ -80,22 +81,24 @@ class Channel:
         threading.Thread(target=self.read, daemon=True).start()
 
         def err():
-            for line in self.proc.stderr:
-                self.errors.append(visible(line.decode(errors="replace").strip(), 400))
-                self.errors = self.errors[-4:]
+            with self.proc.stderr as stream:
+                for line in stream:
+                    self.errors.append(visible(line.decode(errors="replace").strip(), 400))
+                    self.errors = self.errors[-4:]
 
         threading.Thread(target=err, daemon=True).start()
 
     def read(self):
         try:
-            while True:
-                b = self.proc.stdout.readline(4 * 1024 * 1024 + 1)
-                if not b or len(b) > 4 * 1024 * 1024:
-                    break
-                try:
-                    self.q.put(json.loads(b))
-                except ValueError:
-                    pass
+            with self.proc.stdout as stream:
+                while True:
+                    b = stream.readline(4 * 1024 * 1024 + 1)
+                    if not b or len(b) > 4 * 1024 * 1024:
+                        break
+                    try:
+                        self.q.put(json.loads(b))
+                    except ValueError:
+                        pass
         finally:
             self.q.put(None)
 
@@ -142,10 +145,14 @@ def mcp_args(p):
     return {"command": "/usr/bin/python3", "args": ["-E", "-s", str(HERE / "project_logs.py"), p.name]}
 
 
+def project_servers(p, turn, manifest):
+    return {name: {"command": "/usr/bin/python3", "args": [
+        "-E", "-s", str(HERE / "project_mcp.py"), p.name, turn, name]} for name in manifest}
+
+
 def turn_mcp(p, c, row, catalog):
     manifest = {} if catalog else get(c, "mcp:" + row["id"], {})
-    servers = {name: {"command": "/usr/bin/python3", "args": [
-        "-E", "-s", str(HERE / "project_mcp.py"), p.name, row["id"], name]} for name in manifest}
+    servers = project_servers(p, row["id"], manifest)
     tools = [(name, t["name"]) for name, entries in manifest.items() for t in entries]
     if not any(name.startswith("desk_serv_") for name in manifest):
         servers["vpsdesk_project_logs"] = mcp_args(p)
@@ -431,7 +438,7 @@ def antigravity(p, c, row, model="", catalog=False):
         )
         servers = [dict(args, name=name, env=[]) for name, args in configured.items()]
         sid = get(c, "agySession")
-        args = {"cwd": str(p / "project"), "mcpServers": servers}
+        args = {"cwd": str(project(p)), "mcpServers": servers}
         if sid and caps.get("agentCapabilities", {}).get("loadSession"):
             state = request("session/load", dict(args, sessionId=sid))
         else:

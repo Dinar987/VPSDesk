@@ -7,7 +7,7 @@ import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent
-WORKERS = ("fileset.py", "project_logs.py", "project_mcp.py", "providers.py", "quota.py", "remote.py", "terminal_session.py")
+WORKERS = ("fileset.py", "project_logs.py", "project_mcp.py", "providers.py", "quota.py", "remote.py", "terminal_session.py", "workspace_sync.py")
 SSH = [
     "/usr/bin/ssh",
     "-T",

@@ -1,5 +1,17 @@
 "use strict";
 let mcpEditor = null;
+window.openMCPNotification = async (sid) => {
+  if (!all.some(s => s.id === sid && s.status === "open")) return;
+  const dialog = document.querySelector("dialog[open]");
+  if (dialog) {
+    dialog.addEventListener("close", () => window.openMCPNotification(sid), {once: true});
+    return;
+  }
+  try {
+    if (sid !== id) await openTask(sid);
+    if (sid === id && task?.mcp?.request) $("#mcpAsk").scrollIntoView({block: "nearest"});
+  } catch (error) { note(error.message); }
+};
 function renderChatMcp(v) {
   const grants = v.mcp?.grants || [], req = v.mcp?.request;
   $("#mcpOpen").hidden = v.status !== "open";
@@ -82,7 +94,7 @@ function bindChatMcp() {
     const e = mcpEditor; if (!e || e.sid !== id) return;
     const modes = Object.fromEntries(e.rows.filter(r => r.select.value !== "off").map(r => [r.tool.name,r.select.value]));
     await call("mcp-save", {id, server:e.key, label:source.selectedOptions[0].textContent, token:e.token, modes});
-    dialog.close(); await refreshGrants(e.sid); note("Права MCP сохранены. Выбор доступен в следующем сообщении.");
+    dialog.close(); await refreshGrants(e.sid); note(task?.phase === "terminal" ? "Чтобы подключить выбранные MCP, введи /exit и снова открой терминал." : "Права MCP сохранены. Выбор доступен в следующем сообщении.");
   });
   for (const [selector, op] of [["#mcpYes","mcp-allow"], ["#mcpNo","mcp-deny"]]) {
     $(selector).onclick = action(async () => {

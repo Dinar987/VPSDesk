@@ -25,6 +25,10 @@
           <div id="sessions"></div>
         </nav>
         <div class="sidefoot">
+          <button id="quotaBtn" aria-controls="chatQuota" aria-expanded="false" hidden>
+            <span class="quotaHeading"><span>Остаток лимитов</span><span class="quotaChevron" aria-hidden="true">⌄</span></span>
+            <span id="quotaMeters"></span>
+          </button>
           <div class="connection"><img class="icon" src="icons/desktopcomputer.png" alt="" />
             <div><span id="conn">Подключение</span><small id="connectionText">Подключение по ключу</small></div>
           </div>
@@ -41,6 +45,9 @@
             <button id="vnc" class="outline"><img class="icon" src="icons/desktopcomputer.png" alt="" />Экран VPS</button>
           </div>
         </header>
+        <div id="projectProgress" role="status" aria-live="polite" aria-atomic="true" hidden>
+          <div><strong id="projectProgressTitle"></strong><span id="projectProgressStep"></span></div>
+        </div>
         <div id="notice" role="status" hidden></div>
         <section id="home">
           <div class="homehero">
@@ -70,22 +77,30 @@
             <div class="sessionTools">
               <span id="phase" class="state"></span>
               <button id="mcpOpen" class="link" aria-haspopup="dialog" hidden>MCP</button>
-              <button id="quotaBtn" class="link" aria-controls="chatQuota" aria-expanded="false">Лимиты</button>
               <details id="sessionActions">
                 <summary title="Действия с сеансом" aria-label="Действия с сеансом"><img class="icon" src="icons/ellipsis.png" alt="" /></summary>
                 <div class="actionMenu"><button id="finish">Завершить сеанс</button><button id="discard" hidden>Отбросить копию VPS</button></div>
               </details>
             </div>
           </div>
-          <div id="chat" class="panel">
-            <div id="chatQuota" class="quotabox" hidden>
-              <div class="row">
-                <h3>Лимиты агентов</h3>
-                <button class="link limits">Обновить</button>
-              </div>
-              <div class="quotaDetails"></div>
-              <div class="loginActions"></div>
+          <div id="workspaceSync" hidden>
+            <label><input id="syncEnabled" type="checkbox" /> <span data-en="Auto-send to VPS" data-zh="自动发送到 VPS">Автоотправка на VPS</span></label>
+            <span id="syncFolder"></span><span id="syncStatus" role="status"></span>
+          </div>
+            <section id="mcpAsk" hidden>
+              <strong id="mcpAskTitle"></strong><pre id="mcpAskArgs"></pre>
+              <button id="mcpYes" class="primary">Разрешить вызов…</button>
+              <button id="mcpNo" class="outline">Отклонить</button>
+            </section>
+          <div id="chatQuota" class="quotabox" hidden>
+            <div class="row">
+              <h3>Лимиты агентов</h3>
+              <button class="link limits">Обновить</button>
             </div>
+            <div class="quotaDetails"></div>
+            <div class="loginActions"></div>
+          </div>
+          <div id="chat" class="panel">
             <div id="chatThread" role="region" aria-label="История сеанса" tabindex="0">
               <h1 id="projectTitle">Новый сеанс</h1>
               <div id="messages"></div>
@@ -96,11 +111,6 @@
               </div>
             </div>
             <div id="permissions" hidden></div>
-            <section id="mcpAsk" hidden>
-              <strong id="mcpAskTitle"></strong><pre id="mcpAskArgs"></pre>
-              <button id="mcpYes" class="primary">Разрешить вызов…</button>
-              <button id="mcpNo" class="outline">Отклонить</button>
-            </section>
             <section id="logApproval" aria-label="Запрос доступа к логам" hidden>
               <strong id="logApprovalTitle"></strong>
               <p id="logApprovalDetails"></p>
@@ -139,7 +149,7 @@
             <div class="toolbar">
               <button id="capture" class="primary">Получить изменения</button
               ><button id="apply" class="outline" disabled>Применить на Mac</button
-              ><span id="reviewCount"></span>
+              ><span id="reviewCount" role="status"></span>
             </div>
             <div class="split">
               <div class="filepane">
@@ -214,6 +224,14 @@
         <button id="dismiss" class="x" aria-label="Закрыть">×</button>
       </div>
       <p id="pickPath"></p>
+      <label class="workspaceChoice"><input id="linkWorkspace" type="checkbox" />
+        <span data-en="Save Mac edits to a persistent VPS folder" data-zh="将 Mac 上的修改保存到 VPS 的持久文件夹">Отправлять правки с Mac в постоянную папку VPS</span>
+      </label>
+      <div id="folderOptions" hidden>
+        <label><span data-en="Folder in the VPS user’s home" data-zh="VPS 用户主目录中的文件夹">Папка в домашнем каталоге пользователя VPS</span>
+          <input id="remoteFolder" type="text" placeholder="projects/WB" spellcheck="false" /></label>
+        <p data-en="Choose a Git repository or an empty folder. Saved edits to the selected files are sent while VPS Desk is open. The agent can read the entire VPS folder. Conflicting versions are kept." data-zh="请选择 Git 仓库或空文件夹。VPS Desk 打开时会发送所选文件的已保存修改，并保留冲突版本。智能体可以读取整个 VPS 文件夹。">Укажи Git-репозиторий или пустую папку. Пока VPS Desk открыт, он отправляет сохранённые правки отмеченных файлов. Агенту доступна вся эта папка на VPS. При конфликте обе версии сохраняются.</p>
+      </div>
       <div class="pickbar">
         <input id="pickFilter" type="search" placeholder="Найти файл" /><button id="pickAll" class="link">
           Выбрать видимые</button

@@ -2,5 +2,23 @@
 <html><head><meta charset="utf-8">
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src data:; connect-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'">
 <link rel="stylesheet" href="vendor/xterm/xterm.css">
-<style>html, body, #screen { height: 100%; margin: 0; overflow: hidden; background: white; } @media (prefers-color-scheme: dark) { html, body, #screen { background: #101216; } }</style>
-</head><body><div id="screen"></div><script src="vendor/xterm/xterm.js"></script><script src="terminal-screen.js"></script></body></html>
+<style>html, body, #screen { height: 100%; margin: 0; overflow: hidden; background: white; } @media (prefers-color-scheme: dark) { html, body, #screen { background: #101216; } }
+body { display:flex; }
+#screen { flex:1; min-width:0; }
+.read-frame { position:absolute; inset:0; overflow:hidden; pointer-events:none; z-index:12; }
+.read-mark { position:absolute; background:rgba(70,140,246,.48); }
+#scrollRail { display:flex; flex-direction:column; width:28px; align-items:stretch; padding:2px; box-sizing:border-box; }
+#scrollRail[hidden] { display:none; }
+#scrollRail button { color:inherit; background:transparent; border:0; padding:0; height:26px; border-radius:4px; cursor:pointer; font:15px system-ui; }
+#scrollRail button:hover, #scrollRail button:focus-visible { background:rgba(128,128,128,.22); }
+#scrollRail:not(.cli-pages) .scroll-page, #scrollRail.cli-pages .scroll-track { display:none; }
+#scrollRail .scroll-page[data-move="down"] { margin-top:auto; }
+.scroll-track { flex:1; position:relative; border-radius:8px; background:rgba(128,128,128,.14); touch-action:none; }
+.scroll-thumb { position:absolute; left:2px; right:2px; min-height:16px; border-radius:8px; background:#82899a; cursor:ns-resize; }
+</style>
+</head><body><div id="screen"></div><div id="scrollRail" hidden><button type="button" data-move="start" title="В начало · Ctrl Home" aria-label="В начало">⤒</button>
+<button type="button" class="scroll-page" data-move="up" title="На страницу вверх" aria-label="На страницу вверх">▴</button>
+<div class="scroll-track" tabindex="0" role="group" aria-label="Быстрая прокрутка" title="Потяни для быстрой прокрутки"><div class="scroll-thumb"></div></div>
+<button type="button" class="scroll-page" data-move="down" title="На страницу вниз" aria-label="На страницу вниз">▾</button>
+<button type="button" data-move="end" title="В конец · Ctrl End" aria-label="В конец">⤓</button></div>
+<script src="terminal-pointer.js"></script><script src="terminal-scroll.js"></script><script src="vendor/xterm/xterm.js"></script><script src="terminal-screen.js"></script></body></html>

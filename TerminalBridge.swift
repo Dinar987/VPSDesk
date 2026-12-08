@@ -1,9 +1,79 @@
-import Foundation
+import AppKit
 import Darwin
 import WebKit
 
 // Each attachment has its own process and token. Stale input cannot reach another chat.
-final class TerminalBridge {
+final class TerminalBridge: NSObject {
+  private let pasteboard: NSPasteboard
+
+  init(pasteboard: NSPasteboard = .general) {
+    self.pasteboard = pasteboard
+  }
+  private weak var copyItem: NSMenuItem?
+  private weak var pasteItem: NSMenuItem?
+  private var clipboardFrame: WKFrameInfo? {
+    didSet { updateClipboardMenu() }
+  }
+
+  func bindClipboardMenu(_ menu: NSMenu) {
+    copyItem = menu.items.first { $0.action == #selector(copySelection(_:)) }
+    pasteItem = menu.items.first { $0.action == #selector(pasteText(_:)) }
+    updateClipboardMenu()
+  }
+
+  private func updateClipboardMenu() {
+    let target: TerminalBridge? = clipboardFrame == nil ? nil : self
+    copyItem?.target = target
+    pasteItem?.target = target
+  }
+
+  func updateClipboardFocus(_ message: WKScriptMessage) {
+    guard !message.frameInfo.isMainFrame, message.webView === web,
+      let resources = Bundle.main.resourceURL,
+      message.frameInfo.request.url?.standardizedFileURL == resources.appendingPathComponent("terminal-screen.html").standardizedFileURL,
+      let payload = message.body as? [String: Any], payload["op"] as? String == "terminal-focus",
+      let key = payload["connection"] as? String, key == token, let focused = payload["focused"] as? Bool
+    else { return }
+    clipboardFrame = focused ? message.frameInfo : nil
+  }
+
+  @objc(copy:) func copySelection(_ sender: Any?) {
+    guard let frame = clipboardFrame, let key = token, let web = web else { return }
+    guard web.window?.isKeyWindow == true else {
+      NSApp.sendAction(#selector(copySelection(_:)), to: nil, from: sender)
+      return
+    }
+    web.callAsyncJavaScript("return connection === key && document.hasFocus() ? (pointer?.text() || window.getSelection()?.toString()) : null",
+      arguments: ["key": key], in: frame, in: .page) { [weak self] result in
+      guard let self = self, self.token == key, self.clipboardFrame != nil,
+        case .success(let value) = result, let text = value as? String, !text.isEmpty else { return }
+      self.pasteboard.clearContents()
+      self.pasteboard.setString(text, forType: .string)
+    }
+  }
+
+  @objc(paste:) func pasteText(_ sender: Any?) {
+    guard let frame = clipboardFrame, let key = token, let web = web else { return }
+    guard web.window?.isKeyWindow == true else {
+      NSApp.sendAction(#selector(pasteText(_:)), to: nil, from: sender)
+      return
+    }
+    guard let text = pasteboard.string(forType: .string), !text.isEmpty else { return }
+    web.callAsyncJavaScript("if (connection === key && document.hasFocus()) { pointer?.clear(); surface?.paste(text) }",
+      arguments: ["key": key, "text": text], in: frame, in: .page, completionHandler: nil)
+  }
+
+  func performClipboardShortcut(_ event: NSEvent) -> Bool {
+    let modifiers = event.modifierFlags.intersection([.command, .control, .option, .shift])
+    guard modifiers == .command, clipboardFrame != nil, web?.window?.isKeyWindow == true else { return false }
+    switch event.charactersIgnoringModifiers?.lowercased() {
+    case "c", "с": copySelection(nil)
+    case "v", "м": pasteText(nil)
+    default: return false
+    }
+    return true
+  }
+
   weak var web: WKWebView?
   private var token: String?
   private var process: Process?
@@ -11,6 +81,7 @@ final class TerminalBridge {
   private let writer = DispatchQueue(label: "desk.terminal-input")
 
   func detach() {
+    clipboardFrame = nil
     token = nil
     if let child = process, child.isRunning { child.terminate() }
     let old = input
@@ -82,5 +153,14 @@ final class TerminalBridge {
     let bytes = try JSONSerialization.data(withJSONObject: frame) + Data([10])
     writer.async { try? pipe.write(contentsOf: bytes) }
     return true
+  }
+}
+
+final class TerminalWindow: NSWindow {
+  weak var terminal: TerminalBridge?
+
+  override func performKeyEquivalent(with event: NSEvent) -> Bool {
+    if terminal?.performClipboardShortcut(event) == true { return true }
+    return super.performKeyEquivalent(with: event)
   }
 }

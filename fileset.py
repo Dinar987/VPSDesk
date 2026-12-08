@@ -186,7 +186,7 @@ def read_file(root, name):
     return b, bool(a.st_mode & 0o111)
 
 
-def inventory(root, baseline=None):
+def inventory(root, baseline=None, *, managed_links=None, skip=()):
     exporting = baseline is not None
     baseline = set(baseline or ())
     tracked = set()
@@ -205,7 +205,7 @@ def inventory(root, baseline=None):
                 raise ValueError("Выбери более узкую папку проекта")
     candidates.update(baseline)
     files = []
-    for n in sorted(candidates):
+    for n in sorted(candidates.difference(skip)):
         if not valid(n):
             continue
         try:
@@ -215,6 +215,9 @@ def inventory(root, baseline=None):
         except ValueError:
             if n in baseline:
                 raise
+            continue
+        if (managed_links and n not in baseline and n in managed_links and stat.S_ISLNK(s.st_mode)
+                and os.readlink(root / n) == str(managed_links[n])):
             continue
         if stat.S_ISREG(s.st_mode) and s.st_size <= MAX_FILE:
             files.append({"path": n, "size": s.st_size, "selected": n in tracked, "tracked": n in tracked})
