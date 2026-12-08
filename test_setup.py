@@ -56,6 +56,25 @@ class SetupTests(unittest.TestCase):
             self.scan(base64.b64encode(b"different fixture key").decode())
         self.assertIsNone(provision.profile(self.root))
 
+    def test_setup_language_is_kept_for_terminal(self):
+        for language, launcher_name, stage in [
+            ("en", "Set up VPS.command", "SSH key on this Mac"),
+            ("zh-Hans", "设置 VPS.command", "Mac 上的 SSH 密钥"),
+        ]:
+            with self.subTest(language=language), patch("subprocess.run") as launch:
+                challenge = self.scan()
+                provision.begin(self.root, challenge["token"], language)
+                self.assertEqual(pathlib.Path(launch.call_args.args[0][-1]).name, launcher_name)
+                request = provision.read(self.root / "setup-request.json")
+                self.assertEqual(request["language"], language)
+                self.assertEqual(provision.terminal_text(provision.STEPS[0], language), stage)
+                (self.root / "setup-state.json").unlink()
+
+    def test_localized_guest_messages_keep_dynamic_values(self):
+        with patch.object(provision_guest, "LANGUAGE", "zh-Hans"):
+            message = provision_guest.text("Неожиданная учётная запись: {value}")
+            self.assertEqual(message.format(value="fixture_user"), "发现意外账户：fixture_user")
+
     def test_roles_and_spaces(self):
         args = provision.connection(self.root, self.host, provision.RUN)
         self.assertIn("StrictHostKeyChecking=yes", args)

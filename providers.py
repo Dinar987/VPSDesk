@@ -142,6 +142,17 @@ def mcp_args(p):
     return {"command": "/usr/bin/python3", "args": ["-E", "-s", str(HERE / "project_logs.py"), p.name]}
 
 
+def turn_mcp(p, c, row, catalog):
+    manifest = {} if catalog else get(c, "mcp:" + row["id"], {})
+    servers = {name: {"command": "/usr/bin/python3", "args": [
+        "-E", "-s", str(HERE / "project_mcp.py"), p.name, row["id"], name]} for name in manifest}
+    tools = [(name, t["name"]) for name, entries in manifest.items() for t in entries]
+    if not any(name.startswith("desk_serv_") for name in manifest):
+        servers["vpsdesk_project_logs"] = mcp_args(p)
+        tools.extend(("vpsdesk_project_logs", name) for name in ("read_logs", "log_result"))
+    return servers, tools
+
+
 def official(name):
     return str(Path.home() / ".local/bin" / name)
 
@@ -164,6 +175,8 @@ def check_choice(model, choices):
 
 def claude(p, c, row, model="", catalog=False):
     saved = get(c, "claudeSession")
+    servers, tools = turn_mcp(p, c, row, catalog)
+    allowed = ["mcp__" + server + "__" + name for server, name in tools]
     hook = {"type": "command", "command": "/usr/bin/python3 " + str(HERE / "quota.py") + " " + p.name}
     config = {"statusLine": hook}
     args = [
@@ -184,9 +197,9 @@ def claude(p, c, row, model="", catalog=False):
         "user",
         "--strict-mcp-config",
         "--mcp-config",
-        json.dumps({"mcpServers": {"vpsdesk_project_logs": mcp_args(p)}}),
+        json.dumps({"mcpServers": servers}),
         "--allowedTools",
-        "mcp__vpsdesk_project_logs__read_logs,mcp__vpsdesk_project_logs__log_result",
+        ",".join(allowed),
         "--settings",
         json.dumps(config),
     ]
@@ -238,10 +251,8 @@ def claude(p, c, row, model="", catalog=False):
                 tool = req.get("tool_name", "")
                 inp = req.get("input", {})
                 if req.get("subtype") == "can_use_tool":
-                    allow = not catalog and (tool in (
-                        "mcp__vpsdesk_project_logs__read_logs",
-                        "mcp__vpsdesk_project_logs__log_result",
-                    ) or permit(c, row, tool, json.dumps(inp, ensure_ascii=False)))
+                    legacy = tool in ("mcp__vpsdesk_project_logs__read_logs", "mcp__vpsdesk_project_logs__log_result")
+                    allow = not catalog and (legacy or permit(c, row, tool, json.dumps(inp, ensure_ascii=False)))
                     detail = (
                         {"behavior": "allow", "updatedInput": inp}
                         if allow
@@ -331,6 +342,7 @@ def acp_models(state):
 
 
 def antigravity(p, c, row, model="", catalog=False):
+    configured, _ = turn_mcp(p, c, row, catalog)
     ch = Channel([official("agy"), "acp", "--stdio"], p, c, row)
     if catalog:
         ch.deadline = time.monotonic() + 14
@@ -417,7 +429,7 @@ def antigravity(p, c, row, model="", catalog=False):
                 "clientInfo": {"name": "VPS Desk", "version": "1.0"},
             },
         )
-        servers = [dict(mcp_args(p), name="vpsdesk_project_logs", env=[])]
+        servers = [dict(args, name=name, env=[]) for name, args in configured.items()]
         sid = get(c, "agySession")
         args = {"cwd": str(p / "project"), "mcpServers": servers}
         if sid and caps.get("agentCapabilities", {}).get("loadSession"):

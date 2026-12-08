@@ -85,7 +85,8 @@ def create(p):
         try:
             root = temp / "project"
             root.mkdir()
-            manifest = inspect_archive(src.name, root)
+            reviewed = set()
+            manifest = inspect_archive(src.name, root, initial_reviews=reviewed)
             git(root, "init", "-q", "--template=")
             git(root, "add", "-f", "-A", "--", ".")
             git(
@@ -109,6 +110,7 @@ def create(p):
             CREATE TABLE replies(id TEXT PRIMARY KEY,body TEXT);""")
             put(c, "input", digest)
             put(c, "names", list(manifest))
+            put(c, "reviewed", sorted(reviewed))
             put(c, "activity", time.time())
             put(c, "phase", "ready")
             c.close()
@@ -275,7 +277,53 @@ def inspect_limits():
 
 
 def rpc(op, p, data):
+    from terminal_session import BUSY, active
+
     c = db(p)
+    if op == "end-cli":
+        from terminal_session import command
+
+        c.execute("BEGIN IMMEDIATE")
+        try:
+            if jid(data["instance"]) != get(c, "terminalInstance"):
+                raise ValueError("Сеанс CLI изменился. Открой терминал ещё раз.")
+            if active(p):
+                subprocess.run(command(p) + ["kill-server"], check=True, timeout=5,
+                               stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            c.execute("COMMIT")
+        finally:
+            c.close()
+        return {"ok": True}
+    if op == "mcp-upgrade":
+        # Older screens keep their imported adapter in memory. Handoff only an idle
+        # worker, under the same DB lock used to claim new turns. Keep its tmpfs data.
+        c.execute("BEGIN IMMEDIATE")
+        try:
+            if active(p) or get(c, "close") or get(c, "phase") != "ready" or c.execute(
+                    "SELECT 1 FROM turns WHERE state IN ('queued','running')").fetchone():
+                raise ValueError("Дождись завершения текущего ответа")
+            if alive(p) and get(c, "workerRelease") != HERE.name:
+                subprocess.run(["/usr/bin/screen", "-S", "vpsdesk-" + p.name, "-X", "quit"],
+                               check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=4)
+                until = time.monotonic() + 3
+                while alive(p) and time.monotonic() < until:
+                    time.sleep(.05)
+                if alive(p):
+                    raise ValueError("Не удалось обновить обработчик чата")
+        finally:
+            c.execute("ROLLBACK")
+        if not alive(p):
+            spawn(p)
+        until = time.monotonic() + 3
+        while time.monotonic() < until:
+            if alive(p) and get(c, "workerRelease") == HERE.name:
+                return {"ok": True}
+            time.sleep(.05)
+        raise ValueError("Не удалось обновить обработчик чата")
+    if op == "mcp-reply":
+        c.execute("""UPDATE mcp_calls SET result=? WHERE id=? AND turn=? AND result IS NULL AND expires>=?""",
+                  (json.dumps(data["value"], ensure_ascii=False), jid(data["id"]), jid(data["turn"]), int(time.time())))
+        return {"ok": True}
     if op == "models":
         from providers import antigravity, claude
         import uuid
@@ -297,13 +345,22 @@ def rpc(op, p, data):
             {"seq": a["seq"], "kind": a["kind"], "ts": a["ts"], "body": json.loads(a["body"])}
             for a in c.execute("SELECT * FROM events WHERE seq>? ORDER BY seq LIMIT 90", (seq,))
         ]
+        request = None
+        turn = get(c, "turn")
+        if turn and get(c, "mcp:" + turn) and get(c, "phase") == "running":
+            row = c.execute("""SELECT id,turn,server,tool,args,expires FROM mcp_calls
+                WHERE turn=? AND result IS NULL AND expires>=? ORDER BY rowid LIMIT 1""", (turn, int(time.time()))).fetchone()
+            if row:
+                request = {**dict(row), "args": json.loads(row["args"])}
         return {
             "events": events,
-            "phase": get(c, "phase"),
+            "phase": "terminal" if active(p) else get(c, "phase"),
+            "terminalInstance": get(c, "terminalInstance"),
+            "mcpCall": request,
             "quota": get(c, "claudeQuota"),
             "permission": get(c, "permission"),
         }
-    if op in ("send", "send-model"):
+    if op in ("send", "send-model", "send-mcp"):
         ident = jid(data["id"])
         agent = data["agent"]
         model = data.get("model", "")
@@ -319,10 +376,26 @@ def rpc(op, p, data):
             raise ValueError("Некорректное сообщение")
         c.execute("BEGIN IMMEDIATE")
         if not c.execute("SELECT 1 FROM turns WHERE id=?", (ident,)).fetchone():
+            if active(p):
+                c.execute("ROLLBACK")
+                raise ValueError(BUSY)
+            if get(c, "close"):
+                c.execute("ROLLBACK")
+                raise ValueError("Сеанс закрыт")
             if c.execute("SELECT 1 FROM turns WHERE state IN ('queued','running')").fetchone():
                 c.execute("ROLLBACK")
                 raise ValueError("Дождись завершения текущего ответа")
             c.execute("INSERT INTO turns VALUES(?,?,?,'queued')", (ident, agent, prompt))
+            if op == "send-mcp":
+                from project_mcp import NAME, prepare
+                manifest = data["mcp"]
+                if (not isinstance(manifest, dict) or not manifest or any(
+                        not re.fullmatch(r"desk_[A-Za-z0-9_-]{1,45}", server) or not isinstance(tools, list)
+                        or any(not isinstance(t, dict) or not NAME.fullmatch(t.get("name", "")) for t in tools)
+                        for server, tools in manifest.items())):
+                    raise ValueError("Некорректный каталог MCP")
+                prepare(c)
+                put(c, "mcp:" + ident, manifest)
             if model:
                 put(c, "model:" + ident, model)
             event(c, "user", {"text": prompt, "agent": agent, "turn": ident, "model": model})
@@ -353,7 +426,7 @@ def export(p):
         raise ValueError("Агент ещё работает")
     with tempfile.NamedTemporaryFile(dir=BASE) as f:
         names = inventory(p / "project", get(c, "names", []))
-        pack(p / "project", [x["path"] for x in names], f.name)
+        pack(p / "project", [x["path"] for x in names], f.name, returning=set(get(c, "reviewed", [])))
         put(c, "activity", time.time())
         c.execute("COMMIT")
         f.seek(0)
@@ -362,6 +435,7 @@ def export(p):
 
 def serve(p):
     from providers import run_turn
+    from terminal_session import active
 
     with open(p / "worker.lock", "a+") as lock:
         try:
@@ -377,8 +451,17 @@ def serve(p):
             )
         put(c, "phase", "ready")
         put(c, "permission", None)
+        put(c, "workerRelease", HERE.name)
         while p.is_dir():
-            if get(c, "close") or time.time() - get(c, "activity", time.time()) > TTL:
+            if time.time() - get(c, "activity", time.time()) > TTL:
+                c.execute("BEGIN IMMEDIATE")
+                if time.time() - get(c, "activity", time.time()) > TTL:
+                    if active(p):
+                        put(c, "activity", time.time())
+                    else:
+                        put(c, "close", True)
+                c.execute("COMMIT")
+            if get(c, "close"):
                 c.close()
                 shutil.rmtree(p)
                 return
@@ -398,6 +481,9 @@ def serve(p):
             except Exception as e:
                 event(c, "error", {"text": str(e)[:1600], "agent": row["agent"]})
             finally:
+                if get(c, "mcp:" + row["id"]):
+                    c.execute("DELETE FROM mcp_calls WHERE turn=?", (row["id"],))
+                    c.execute("DELETE FROM meta WHERE k=?", ("mcp:" + row["id"],))
                 c.execute("UPDATE turns SET state='finished' WHERE id=?", (row["id"],))
                 put(c, "phase", "ready")
                 put(c, "permission", None)
@@ -427,10 +513,17 @@ def main():
         return
     elif op == "close":
         if p.exists():
+            from terminal_session import BUSY, active
+
             c = db(p)
+            c.execute("BEGIN IMMEDIATE")
+            if active(p):
+                c.close()
+                raise ValueError(BUSY)
             if c.execute("SELECT 1 FROM turns WHERE state IN ('queued','running')").fetchone():
                 raise ValueError("Сначала останови агента")
             put(c, "close", True)
+            c.execute("COMMIT")
             c.close()
             if p.exists() and not alive(p):
                 shutil.rmtree(p, ignore_errors=True)

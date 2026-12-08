@@ -32,7 +32,7 @@ El script compila una aplicación universal para Mac que incluye Python y le apl
 
 ## Primera sesión
 
-Los controles de la aplicación están en ruso.
+Puedes elegir ruso, inglés o chino simplificado en los ajustes de idioma. Los pasos siguientes muestran los nombres de los controles en ruso.
 
 1. Abre **Настройки** (Ajustes), introduce la dirección del VPS y pulsa **Проверить SSH** (Comprobar SSH). Compara la huella de la clave del servidor con la que aparece en la consola de tu proveedor. Conserva el acceso a esa consola por si necesitas recuperar el servidor. El asistente activa el cortafuegos UFW y deshabilita tanto el acceso como root por SSH como la autenticación por contraseña por SSH.
 2. Pulsa **Настроить сервер** (Configurar servidor). Cuando termine la instalación, inicia sesión en tu cuenta del agente desde **Лимиты агентов** (Límites de los agentes).
@@ -40,6 +40,8 @@ Los controles de la aplicación están en ruso.
 4. Pulsa **Проверить изменения** (Revisar cambios), marca los fragmentos que quieras conservar y selecciona **Применить на Mac** (Aplicar en el Mac). Si has editado el mismo archivo en tu Mac mientras tanto, la aplicación te avisará del conflicto.
 
 La copia de trabajo se guarda en el VPS. El historial y las instantáneas de la sesión se guardan en tu Mac. El acceso a los registros se concede por separado para el servicio que elijas. Si lo autorizas, tu servidor MCP local debe eliminar los secretos y los datos personales antes de enviar los registros al agente.
+
+Abre **MCP** en el chat para elegir las herramientas y los permisos de este Mac o añadir un servidor stdio desde un archivo JSON o TOML.
 
 La configuración del VPS, el almacenamiento de datos, el uso de varios chats por proyecto y la descarga de archivos se explican en la [guía de uso en ruso](docs/usage.md).
 

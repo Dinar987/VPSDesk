@@ -1,4 +1,4 @@
-"""Install the five project-owned workers in the login user's home on ai-vps."""
+"""Install the project-owned workers in the login user's home on ai-vps."""
 
 import hashlib
 import json
@@ -7,7 +7,7 @@ import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent
-WORKERS = ("fileset.py", "project_logs.py", "providers.py", "quota.py", "remote.py")
+WORKERS = ("fileset.py", "project_logs.py", "project_mcp.py", "providers.py", "quota.py", "remote.py", "terminal_session.py")
 SSH = [
     "/usr/bin/ssh",
     "-T",
@@ -29,7 +29,7 @@ def version(files):
     return "1.0-" + hashlib.sha256(json.dumps(files, sort_keys=True).encode()).hexdigest()[:16]
 
 
-def install(files, release):
+def install(files, release, *, configure_agent=True):
     import os
     import shutil
     import tempfile
@@ -40,19 +40,24 @@ def install(files, release):
     base = Path.home() / ".local/share/vps-desk"
     base.mkdir(mode=0o700, parents=True, exist_ok=True)
     target = base / release
-    if target.exists():
-        if target.is_symlink() or any((target / name).read_text() != data for name, data in files.items()):
-            raise ValueError("Existing release differs from manifest")
-    else:
+    if not target.exists():
         tmp = Path(tempfile.mkdtemp(dir=base, prefix=".install-"))
         try:
             for name, data in files.items():
                 compile(data, name, "exec")
                 (tmp / name).write_text(data)
-            tmp.rename(target)
+            try:
+                tmp.rename(target)
+            except OSError:
+                if not target.is_dir():
+                    raise
         finally:
             if tmp.exists():
                 shutil.rmtree(tmp)
+    if target.is_symlink() or any((target / name).read_text() != data for name, data in files.items()):
+        raise ValueError("Existing release differs from manifest")
+    if not configure_agent:
+        return
     # Reserve only the application's two unique read-tool names in Antigravity.
     # An existing user configuration always takes precedence.
     settings = Path.home() / ".gemini/antigravity-cli/settings.json"
@@ -69,7 +74,7 @@ def install(files, release):
 def main():
     if len(sys.argv) > 1 and sys.argv[1] == "--receiver":
         payload = json.load(sys.stdin)
-        install(payload["files"], payload["release"])
+        install(payload["files"], payload["release"], configure_agent=payload.get("configure_agent", True))
         return
     files = {name: (ROOT / name).read_text() for name in WORKERS}
     release = version(files)
@@ -81,11 +86,11 @@ def main():
     send(SSH)
 
 
-def send(ssh):
+def send(ssh, *, update_only=False):
     files = {name: (ROOT / name).read_text() for name in WORKERS}
     release = version(files)
     if (ROOT / "release").read_text().strip() != release:
-        raise SystemExit("Refresh the local release file before installation")
+        raise ValueError("Refresh the local release file before installation")
     import shlex
 
     # Send source code and payload on separate channels of a single SSH command.
@@ -97,8 +102,9 @@ def send(ssh):
     )
     subprocess.run(
         ssh + ["/usr/bin/python3 -E -s -c " + shlex.quote(runner)],
-        input=json.dumps({"files": files, "release": release}),
+        input=json.dumps({"files": files, "release": release, "configure_agent": not update_only}),
         text=True,
+        capture_output=update_only,
         check=True,
         timeout=60,
     )

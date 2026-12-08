@@ -1,4 +1,5 @@
 import AppKit
+import UniformTypeIdentifiers
 import WebKit
 
 final class Host: NSObject, NSApplicationDelegate, WKScriptMessageHandler, WKNavigationDelegate,
@@ -6,6 +7,7 @@ final class Host: NSObject, NSApplicationDelegate, WKScriptMessageHandler, WKNav
 {
   var window: NSWindow!
   var web: WKWebView!
+  let terminal = TerminalBridge()
   var backend: Process?
   var input: FileHandle?
   var output: FileHandle?
@@ -13,11 +15,66 @@ final class Host: NSObject, NSApplicationDelegate, WKScriptMessageHandler, WKNav
   var ready = false
   var buffer = Data()
   let testing = CommandLine.arguments.contains("--ui-test")
+  static let supportedLanguages = ["ru", "en", "zh-Hans"]
+  lazy var language: String = {
+    if testing { return "ru" }
+    if let saved = UserDefaults.standard.string(forKey: "VPSDeskLanguage"),
+       Host.supportedLanguages.contains(saved) { return saved }
+    for tag in Locale.preferredLanguages {
+      switch tag.lowercased().components(separatedBy: CharacterSet(charactersIn: "-_")).first {
+      case "ru": return "ru"
+      case "en": return "en"
+      case "zh": return "zh-Hans"
+      default: continue
+      }
+    }
+    return "en"
+  }()
+  func localized(_ key: String) -> String {
+    guard let url = Bundle.main.url(forResource: language, withExtension: "lproj"),
+      let bundle = Bundle(url: url) else { return key }
+    return bundle.localizedString(forKey: key, value: key, table: nil)
+  }
+  lazy var messageCatalog: String = {
+    guard let url = Bundle.main.url(forResource: "system-messages", withExtension: "json"),
+      let json = try? String(contentsOf: url, encoding: .utf8) else { return "{}" }
+    return json
+  }()
+  func injectLanguage(_ controller: WKUserContentController) {
+    controller.removeAllUserScripts()
+    let saved = UserDefaults.standard.string(forKey: "VPSDeskTerminalPalette") ?? "auto"
+    let palette = ["dark", "light"].contains(saved) ? saved : "auto"
+    let source = "window.vpsDeskTerminalPalette = '\(palette)'; window.vpsDeskLanguage = '\(language)'; window.vpsDeskMessages = \(messageCatalog);"
+    controller.addUserScript(WKUserScript(source: source, injectionTime: .atDocumentStart, forMainFrameOnly: true))
+  }
+  func buildMenus() {
+    let menubar = NSMenu()
+    NSApp.mainMenu = menubar
+    let appMenu = NSMenu()
+    let item = NSMenuItem()
+    item.submenu = appMenu
+    menubar.addItem(item)
+    appMenu.addItem(
+      withTitle: localized("Завершить VPS Desk"), action: #selector(NSApplication.terminate(_:)),
+      keyEquivalent: "q")
+    let edit = NSMenu(title: localized("Правка"))
+    let editItem = NSMenuItem()
+    editItem.submenu = edit
+    menubar.addItem(editItem)
+    for (label, sel, key) in [
+      (localized("Отменить"), "undo:", "z"), (localized("Вырезать"), "cut:", "x"), (localized("Копировать"), "copy:", "c"),
+      (localized("Вставить"), "paste:", "v"), (localized("Выделить всё"), "selectAll:", "a"),
+    ] {
+      edit.addItem(withTitle: label, action: Selector(sel), keyEquivalent: key)
+    }
+  }
   func applicationDidFinishLaunching(_ note: Notification) {
     let config = WKWebViewConfiguration()
     config.websiteDataStore = .nonPersistent()
     config.userContentController.add(self, name: "desk")
+    injectLanguage(config.userContentController)
     web = WKWebView(frame: .zero, configuration: config)
+    terminal.web = web
     web.navigationDelegate = self
     window = NSWindow(
       contentRect: NSRect(x: 0, y: 0, width: 1160, height: 755),
@@ -34,25 +91,7 @@ final class Host: NSObject, NSApplicationDelegate, WKScriptMessageHandler, WKNav
       let compact = ["compact", "downloads"].contains(ProcessInfo.processInfo.environment["VPSDESK_UI_MODE"] ?? "")
       window.setContentSize(NSSize(width: compact ? 850 : 1160, height: compact ? 540 : 773))
     }
-    let menubar = NSMenu()
-    NSApp.mainMenu = menubar
-    let appMenu = NSMenu()
-    let item = NSMenuItem()
-    item.submenu = appMenu
-    menubar.addItem(item)
-    appMenu.addItem(
-      withTitle: "Завершить VPS Desk", action: #selector(NSApplication.terminate(_:)),
-      keyEquivalent: "q")
-    let edit = NSMenu(title: "Правка")
-    let editItem = NSMenuItem()
-    editItem.submenu = edit
-    menubar.addItem(editItem)
-    for (label, sel, key) in [
-      ("Отменить", "undo:", "z"), ("Вырезать", "cut:", "x"), ("Копировать", "copy:", "c"),
-      ("Вставить", "paste:", "v"), ("Выделить всё", "selectAll:", "a"),
-    ] {
-      edit.addItem(withTitle: label, action: Selector(sel), keyEquivalent: key)
-    }
+    buildMenus()
     let resources = Bundle.main.resourceURL!
     startBackend(resources)
     web.loadFileURL(resources.appendingPathComponent("index.html"), allowingReadAccessTo: resources)
@@ -116,19 +155,62 @@ final class Host: NSObject, NSApplicationDelegate, WKScriptMessageHandler, WKNav
     else { return }
     var payload = q["params"] as? [String: Any] ?? [:]
     var next = op
+    if ["terminal-open", "terminal-input", "terminal-resize", "terminal-detach"].contains(op) {
+      do {
+        guard let python = backend?.executableURL, let resources = Bundle.main.resourceURL else {
+          throw CocoaError(.fileNoSuchFile)
+        }
+        let ok = try terminal.handle(op, payload, python: python, resources: resources)
+        deliver(["req": req, "ok": ok, "value": ok])
+      } catch {
+        deliver(["req": req, "ok": false, "error": localized("Локальная служба завершилась")])
+      }
+      return
+    }
+    if op == "set-terminal-palette" {
+      guard let palette = payload["value"] as? String, ["auto", "light", "dark"].contains(palette) else {
+        deliver(["req": req, "ok": false]); return
+      }
+      if !testing { UserDefaults.standard.set(palette, forKey: "VPSDeskTerminalPalette") }
+      deliver(["req": req, "ok": true, "value": palette])
+      return
+    }
+    if op == "set-language" {
+      guard let selected = payload["language"] as? String, Host.supportedLanguages.contains(selected) else {
+        deliver(["req": req, "ok": false, "error": localized("Неподдерживаемый язык")])
+        return
+      }
+      language = selected
+      if !testing { UserDefaults.standard.set(selected, forKey: "VPSDeskLanguage") }
+      injectLanguage(controller)
+      buildMenus()
+      deliver(["req": req, "ok": true, "value": selected])
+      return
+    }
     if op == "pick" {
       let p = NSOpenPanel()
       p.canChooseFiles = false
       p.canChooseDirectories = true
       p.allowsMultipleSelection = false
-      p.prompt = "Выбрать проект"
-      p.message = "Дальше можно выбрать конкретные файлы для VPS."
+      p.prompt = localized("Выбрать проект")
+      p.message = localized("Дальше можно выбрать конкретные файлы для VPS.")
       guard p.runModal() == .OK, let url = p.url else {
         deliver(["req": req, "ok": true, "value": NSNull()])
         return
       }
       payload = ["path": url.path]
       next = "preview"
+    } else if op == "mcp-import" {
+      let panel = NSOpenPanel()
+      panel.canChooseDirectories = false
+      panel.allowedContentTypes = [.json, UTType(filenameExtension: "toml") ?? .plainText]
+      panel.message = localized("Выбери доверенную конфигурацию MCP. При открытии списка инструментов программы из файла запустятся на этом Mac.")
+      guard panel.runModal() == .OK, let url = panel.url else {
+        deliver(["req": req, "ok": true, "value": NSNull()])
+        return
+      }
+      next = "mcp-import-file"
+      payload = ["path": url.path]
     } else if op == "downloads-finder" {
       let folder = FileManager.default.homeDirectoryForCurrentUser
         .appendingPathComponent("Downloads/VPS Desk", isDirectory: true)
@@ -140,7 +222,7 @@ final class Host: NSObject, NSApplicationDelegate, WKScriptMessageHandler, WKNav
         opened = false
       }
       deliver(["req": req, "ok": opened, "value": opened,
-               "error": "Не удалось открыть папку «Загрузки/VPS Desk» в Finder."])
+               "error": localized("Не удалось открыть папку «Загрузки/VPS Desk» в Finder.")])
       return
     } else if op == "pick-identity" {
       let panel = NSOpenPanel()
@@ -148,44 +230,69 @@ final class Host: NSObject, NSApplicationDelegate, WKScriptMessageHandler, WKNav
       panel.canChooseFiles = true
       panel.showsHiddenFiles = true
       panel.directoryURL = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".ssh")
-      panel.prompt = "Выбрать ключ"
-      panel.message = "Выбери ключ для первого входа на VPS. Его прочитает системный клиент SSH."
+      panel.prompt = localized("Выбрать ключ")
+      panel.message = localized("Выбери ключ для первого входа на VPS. Его прочитает системный клиент SSH.")
       let value = panel.runModal() == .OK ? panel.url?.path ?? "" : ""
       deliver(["req": req, "ok": true, "value": value])
       return
     } else if ![
       "home", "create", "view", "tick", "send", "cancel", "permit", "snapshot", "changes", "detail",
       "apply", "grant", "revoke", "finish", "limits", "mcp", "retry", "desktop", "discard", "vnc",
-      "setup-scan", "setup-begin", "setup-status", "clipboard-shortcuts", "models", "new-chat", "select-agent",
-      "downloads-list", "downloads-save", "downloads-status",
+      "setup-scan", "setup-begin", "setup-status", "clipboard-shortcuts", "models", "new-chat", "select-agent", "confirm-files",
+      "downloads-list", "downloads-save", "downloads-status", "decline-log", "end-cli",
+      "mcp-sources", "mcp-tools", "mcp-save", "mcp-remove", "mcp-allow", "mcp-deny",
     ].contains(op) {
       return
     }
-    if ["apply", "finish", "grant", "discard"].contains(op) {
+    if ["apply", "finish", "grant", "discard", "end-cli", "mcp-save", "mcp-allow"].contains(op) {
       let a = NSAlert()
       if op == "apply" {
         let paths = (payload["files"] as? [String: Any])?.keys.sorted() ?? []
-        a.messageText = "Применить изменения на Mac?"
+        a.messageText = localized("Применить изменения на Mac?")
         a.informativeText =
-          "Выбрано файлов: \(paths.count)\n" + paths.prefix(9).joined(separator: "\n")
-          + "\n\nУдаления из принятых изменений тоже будут применены."
+          String(format: localized("Выбрано файлов: %ld"), paths.count) + "\n" + paths.prefix(9).joined(separator: "\n")
+          + "\n\n" + localized("Удаления из принятых изменений тоже будут применены.")
+      } else if op == "mcp-save" {
+        let modes = payload["modes"] as? [String:String] ?? [:]
+        a.messageText = localized("Сохранить права MCP для этого чата?")
+        let auto = modes.filter { $0.value == "auto" }.keys.sorted().joined(separator: ", ")
+        let ask = modes.filter { $0.value == "ask" }.keys.sorted().joined(separator: ", ")
+        a.informativeText = (payload["label"] as? String ?? "") + "\n" + localized("Агент и его провайдер смогут получить результаты, включая данные рабочей БД. Доступ действует до отзыва или закрытия чата.")
+          + "\n" + localized("Тот, у кого есть доступ к системной учётной записи чата на VPS, сможет читать её данные.")
+          + "\n\n" + localized("Без повторного запроса") + " · " + (auto.isEmpty ? "—" : auto)
+          + "\n" + localized("С подтверждением") + " · " + (ask.isEmpty ? "—" : ask)
+      } else if op == "mcp-allow" {
+        a.messageText = localized("Разрешить один вызов на Mac?")
+        let args = payload["args"] as? [String:Any] ?? [:]
+        let raw = (try? JSONSerialization.data(withJSONObject: args, options: [.sortedKeys, .prettyPrinted])) ?? Data()
+        a.informativeText = (payload["server"] as? String ?? "") + " / " + (payload["tool"] as? String ?? "")
+        let scroll = NSScrollView(frame: NSRect(x: 0, y: 0, width: 400, height: 110))
+        scroll.hasVerticalScroller = true
+        let details = NSTextView(frame: scroll.contentView.bounds)
+        details.isEditable = false
+        details.string = String(data: raw, encoding: .utf8) ?? ""
+        scroll.documentView = details
+        a.accessoryView = scroll
       } else if op == "grant" {
-        a.messageText = "Разрешить агенту чтение логов?"
+        a.messageText = localized("Разрешить агенту чтение логов?")
         a.informativeText =
-          "Сервис \(payload["service"] as? String ?? ""). Доступ на один час для этой задачи, до 10 запросов и 300 строк. Логи получит агент на VPS. Перед передачей твой MCP должен удалить из логов секреты и персональные данные."
+          String(format: localized("Сервис %@. Доступ на один час для этой задачи, до 10 запросов и 300 строк. Логи получит агент на VPS. Перед передачей твой MCP должен удалить из логов секреты и персональные данные."), payload["service"] as? String ?? "")
+      } else if op == "end-cli" {
+        a.messageText = localized("Завершить CLI этой задачи?")
+        a.informativeText = localized("Текущая команда остановится. Записанные на VPS файлы останутся в рабочей копии.")
       } else if op == "discard" {
-        a.messageText = "Отбросить рабочую копию на VPS?"
+        a.messageText = localized("Отбросить рабочую копию на VPS?")
         a.informativeText =
-          "Изменения после последнего полученного снимка будут потеряны. Исходная папка на Mac сохранится."
+          localized("Изменения после последнего полученного снимка будут потеряны. Исходная папка на Mac сохранится.")
       } else {
-        a.messageText = "Завершить сеанс на VPS?"
+        a.messageText = localized("Завершить сеанс на VPS?")
         a.informativeText =
-          "Текущий результат будет сохранён для проверки на Mac, затем временная копия на VPS будет удалена."
+          localized("Текущий результат будет сохранён для проверки на Mac, затем временная копия на VPS будет удалена.")
       }
       a.addButton(
         withTitle: op == "apply"
-          ? "Применить" : op == "grant" ? "Разрешить" : op == "discard" ? "Отбросить" : "Завершить")
-      a.addButton(withTitle: "Отмена")
+          ? localized("Применить") : ["grant", "mcp-save", "mcp-allow"].contains(op) ? localized("Разрешить") : op == "discard" ? localized("Отбросить") : localized("Завершить"))
+      a.addButton(withTitle: localized("Отмена"))
       a.buttons[1].keyEquivalent = "\u{1b}"
       guard a.runModal() == .alertFirstButtonReturn else {
         deliver(["req": req, "ok": false, "error": "Отменено"])
@@ -200,14 +307,14 @@ final class Host: NSObject, NSApplicationDelegate, WKScriptMessageHandler, WKNav
       deliver([
         "req": req, "ok": false,
         "error":
-          "Локальный процесс недоступен. Закрой другие экземпляры VPS Desk и открой приложение заново.",
+          localized("Локальный процесс недоступен. Закрой другие экземпляры VPS Desk и открой приложение заново."),
       ])
       return
     }
     io.async {
       do { try h.write(contentsOf: data + Data([10])) } catch {
         DispatchQueue.main.async {
-          self.deliver(["req": req, "ok": false, "error": "Локальный процесс остановлен"])
+          self.deliver(["req": req, "ok": false, "error": self.localized("Локальный процесс остановлен")])
         }
       }
     }
@@ -216,9 +323,10 @@ final class Host: NSObject, NSApplicationDelegate, WKScriptMessageHandler, WKNav
     _ webView: WKWebView, decidePolicyFor navigationAction: WKNavigationAction,
     decisionHandler: @escaping (WKNavigationActionPolicy) -> Void
   ) {
+    let allowedFile = navigationAction.targetFrame?.isMainFrame == false ? "terminal-screen.html" : "index.html"
     if let u = navigationAction.request.url, u.isFileURL,
       u.standardizedFileURL
-        == Bundle.main.resourceURL!.appendingPathComponent("index.html").standardizedFileURL
+        == Bundle.main.resourceURL!.appendingPathComponent(allowedFile).standardizedFileURL
     {
       decisionHandler(.allow)
     } else {
@@ -234,7 +342,32 @@ final class Host: NSObject, NSApplicationDelegate, WKScriptMessageHandler, WKNav
         await wait(()=>document.readyState==="complete" && document.body.dataset.ready==="yes");
         const nativeHome=await call("home");
         if(!Array.isArray(nativeHome.sessions))throw new Error("Missing backend");
-        if(mode==="review"){
+        if(mode==="terminal"){
+            const q=s=>document.querySelector(s), fixture="0".repeat(32);
+            if(id!==fixture)throw new Error('Isolated terminal fixture required');
+            let output="", delivered=0;
+            const receive=window.terminalOutput;
+            window.terminalOutput=async(key,bytes)=>{
+                output+=atob(bytes);
+                await receive(key,bytes);
+                delivered++;
+            };
+            const attach=async()=>{
+                q('[data-tab=terminal]').click();
+                await wait(()=>!q('#terminalStart').disabled);
+                q('#terminalStart').click();
+                await wait(()=>cli?.ready && output.includes('FIXTURE-READY') && delivered>0);
+            };
+            await attach();
+            const first=cli.connection;
+            await call('terminal-input',{connection:first,input:btoa('persist'+String.fromCharCode(13))});
+            await wait(()=>output.includes('FIXTURE-SAVED'));
+            q('[data-tab=chat]').click();
+            if(cli || q('#chat').hidden)throw new Error('Chat switch failed');
+            output=""; delivered=0;
+            await attach();
+            if(cli.connection===first || !output.includes('FIXTURE-SAVED'))throw new Error('Reattach failed');
+        }else if(mode==="review"){
             await wait(()=>!document.querySelector('#workspace').hidden);
             document.querySelector('[data-tab=review]').click();
             await wait(()=>document.querySelectorAll('.hunkhead').length>0);
@@ -291,6 +424,37 @@ final class Host: NSObject, NSApplicationDelegate, WKScriptMessageHandler, WKNav
               throw new Error('Renamed result missing');
             if(q('#downloadsSave').getBoundingClientRect().bottom>innerHeight ||
                document.documentElement.scrollWidth>innerWidth)throw new Error('Downloads clipped');
+        }else if(mode==="file-review-languages"){
+            const q=(s)=>document.querySelector(s), qa=(s)=>Array.from(document.querySelectorAll(s));
+            await wait(()=>!q('#workspace').hidden);
+            const language=async(code)=>{
+                q('#serverSetup').click();
+                await wait(()=>q('#setup').open);
+                const select=q('#interfaceLanguage');
+                select.value=code;
+                select.dispatchEvent(new Event('change'));
+                await wait(()=>document.documentElement.lang===code && !select.disabled);
+                q('#setupClose').click();
+            };
+            const showReview=async(title)=>{
+                q('#newChat').click();
+                await wait(()=>q('#sensitiveReview').open);
+                if(q('#sensitiveTitle').textContent!==title)throw new Error('Review title language mismatch');
+                const rows=qa('#sensitiveFiles label');
+                if(rows.map(row=>row.textContent).join(',')!=='one.txt,two.txt' ||
+                   rows.some(row=>row.querySelector('input').checked))throw new Error('Review selection mismatch');
+            };
+            await language('en');
+            await showReview('Review files before copying');
+            q('#sensitiveCancel').click();
+            await wait(()=>!actionBusy);
+            if((await call('home')).sessions.length!==nativeHome.sessions.length)throw new Error('Cancel created a chat');
+            await language('zh-Hans');
+            await showReview('复制前检查文件');
+            q('#sensitiveFiles input').click();
+            q('#sensitiveCopy').click();
+            await wait(()=>!actionBusy && !q('#sensitiveReview').open);
+            if((await call('home')).sessions.length!==nativeHome.sessions.length+1)throw new Error('Copy failed');
         }else if(mode==="setup"){
             document.querySelector('#serverSetup').click();
             await wait(()=>document.querySelector('#setup').open);
@@ -334,10 +498,15 @@ final class Host: NSObject, NSApplicationDelegate, WKScriptMessageHandler, WKNav
     }
   }
   func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { true }
-  func applicationWillTerminate(_ notification: Notification) { try? input?.close() }
+  func applicationWillTerminate(_ notification: Notification) { terminal.detach(); try? input?.close() }
 }
-let app = NSApplication.shared
-let host = Host()
-app.delegate = host
-app.setActivationPolicy(.regular)
-app.run()
+@main
+struct VPSDeskApplication {
+  static func main() {
+    let app = NSApplication.shared
+    let host = Host()
+    app.delegate = host
+    app.setActivationPolicy(.regular)
+    withExtendedLifetime(host) { app.run() }
+  }
+}

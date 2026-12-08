@@ -1,0 +1,772 @@
+{
+  "Подключение MCP недоступно": ["MCP connection unavailable", "MCP 连接不可用"],
+  "Список MCP изменился. Открой его заново.": ["The MCP configuration changed. Open the tool list again.", "MCP 配置已更改，请重新打开工具列表。"],
+  "Некорректный файл конфигурации MCP": ["Invalid MCP configuration file", "MCP 配置文件无效"],
+  "В файле нет MCP-серверов stdio": ["The file contains no stdio MCP servers", "文件中没有 stdio MCP 服务器"],
+  "Проверь команду запуска MCP на Mac": ["Check the MCP launch command on the Mac", "请检查 Mac 上的 MCP 启动命令"],
+  "Слишком большой каталог MCP. Выбери меньше инструментов.": ["MCP catalog is too large. Select fewer tools.", "MCP 工具列表过大，请减少所选工具。"],
+  "Слишком большой файл конфигурации MCP": ["MCP configuration file is too large", "MCP 配置文件过大"],
+  "Не удалось обновить обработчик чата": ["Could not update the chat worker", "无法更新聊天处理程序"],
+  "Некорректный каталог MCP": ["Invalid MCP tool catalog", "MCP 工具目录无效"],
+  "Некорректный ответ MCP": ["Invalid MCP response", "MCP 响应无效"],
+  "MCP отклонил запрос": ["MCP rejected the request", "MCP 拒绝了此请求"],
+  "Сеанс CLI изменился. Открой терминал ещё раз.": ["The CLI session changed. Open the terminal again.", "CLI 会话已更改。请重新打开终端。"],
+  "Сначала выйди из CLI в терминале этой задачи.": ["Exit the CLI in this task’s terminal first.", "请先退出此任务终端中的 CLI。"],
+  "Ждёт разрешения": ["Waiting for permission", "等待授权"],
+  "Чтение логов отклонено": ["Log request denied", "已拒绝日志请求"],
+  "Сеанс завершён": ["Session ended", "会话已结束"],
+  "Некорректное имя сервиса": ["Invalid service name", "服务名无效"],
+  "Разрешение отсутствует или истекло. Укажи имя нужного сервиса в read_logs, чтобы запросить доступ в чате.": ["Permission is missing or expired. Specify the service name in read_logs to request access in the chat.", "权限缺失或已过期。请在 read_logs 中指定服务名以在聊天中请求访问。"],
+  "Локальный stdio MCP serv недоступен. Проверь его конфигурацию на Mac.": [
+    "The local stdio MCP server “serv” is unavailable. Check its configuration on this Mac.",
+    "本地 stdio MCP 服务 serv 不可用。请检查 Mac 上的配置。"
+  ],
+  "Инструмент не разрешён": [
+    "Tool access is not allowed",
+    "不允许访问此工具"
+  ],
+  "Инструмент отключён в конфигурации MCP": [
+    "This tool is disabled in the MCP configuration",
+    "此工具已在 MCP 配置中禁用"
+  ],
+  "MCP отклонил запрос. Проверь имя сервиса и доступ на Mac.": [
+    "MCP rejected the request. Check the service name and access on this Mac.",
+    "MCP 拒绝了请求。请检查服务名称和 Mac 上的访问权限。"
+  ],
+  "Соединение с локальным MCP завершилось": [
+    "The local MCP connection closed",
+    "与本地 MCP 的连接已关闭"
+  ],
+  "Ответ MCP слишком велик": [
+    "The MCP response is too large",
+    "MCP 响应过大"
+  ],
+  "Истекло время ожидания локального MCP": [
+    "The local MCP request timed out",
+    "本地 MCP 请求超时"
+  ],
+  "Инструмент чтения логов недоступен": [
+    "The log reader is unavailable",
+    "日志读取工具不可用"
+  ],
+  "MCP отклонил запрос логов": [
+    "MCP rejected the log request",
+    "MCP 拒绝了日志请求"
+  ],
+  "Разрешение отсутствует или истекло": [
+    "Permission is missing or has expired",
+    "缺少权限或权限已过期"
+  ],
+  "Недопустимый запрос": [
+    "Invalid request",
+    "请求无效"
+  ],
+  "Другой сервис не разрешён": [
+    "Access to that service is not allowed",
+    "无权访问该服务"
+  ],
+  "Запрос устарел или был создан до разрешения": [
+    "The request expired or predates the permission grant",
+    "请求已过期或在授权前创建"
+  ],
+  "Период вне разрешения": [
+    "The time range exceeds the permission granted",
+    "时间范围超出授权"
+  ],
+  "Слишком много строк": [
+    "Too many lines",
+    "行数过多"
+  ],
+  "Лимит задачи исчерпан": [
+    "Task limit reached",
+    "已达到任务限额"
+  ],
+  "Ключ SSH на Mac": [
+    "SSH key on this Mac",
+    "Mac 上的 SSH 密钥"
+  ],
+  "Учётные записи и проверка доступа": [
+    "Accounts and access checks",
+    "账户与访问检查"
+  ],
+  "Firefox, XFCE и пакеты Ubuntu": [
+    "Firefox, XFCE and Ubuntu packages",
+    "Firefox、XFCE 和 Ubuntu 软件包"
+  ],
+  "Claude Code и Antigravity": [
+    "Claude Code and Antigravity",
+    "Claude Code 和 Antigravity"
+  ],
+  "Пароль и рабочий стол": [
+    "Password and desktop",
+    "密码与桌面"
+  ],
+  "Служба проектов": [
+    "Project service",
+    "项目服务"
+  ],
+  "Защита SSH и firewall": [
+    "SSH and firewall protection",
+    "SSH 与防火墙保护"
+  ],
+  "Проверка нового подключения": [
+    "Verify the new connection",
+    "验证新连接"
+  ],
+  "Укажи IP или DNS-имя сервера без протокола.": [
+    "Enter the server IP address or DNS name without a protocol.",
+    "请输入服务器 IP 地址或 DNS 名称，不要加协议前缀。"
+  ],
+  "Проверь пользователя и порт SSH (1–65535).": [
+    "Check the SSH user and port (1–65535).",
+    "请检查 SSH 用户和端口（1–65535）。"
+  ],
+  "Выбери существующий файл ключа SSH или оставь поле пустым.": [
+    "Choose an existing SSH key file or leave the field empty.",
+    "请选择已有的 SSH 密钥文件，或留空。"
+  ],
+  "Не удалось получить однозначный ключ ED25519. Проверь адрес и порт SSH.": [
+    "Could not identify a unique ED25519 key. Check the SSH address and port.",
+    "无法确定唯一的 ED25519 密钥。请检查 SSH 地址和端口。"
+  ],
+  "Ключ этого VPS изменился. При переустановке сначала проверь новый ключ в консоли хостера.": [
+    "This VPS host key has changed. If you reinstalled the server, verify the new key in the hosting provider’s console first.",
+    "此 VPS 的主机密钥已更改。如果重新安装了服务器，请先在托管商控制台中验证新密钥。"
+  ],
+  "Окно настройки было закрыто. Запусти мастер ещё раз, чтобы продолжить.": [
+    "The setup window closed. Run the wizard again to continue.",
+    "设置窗口已关闭。请重新运行向导以继续。"
+  ],
+  "Проверка адреса устарела. Нажми «Проверить SSH» ещё раз.": [
+    "Address verification expired. Click Check SSH again.",
+    "地址验证已过期。请再次点击“检查 SSH”。"
+  ],
+  "Настройка уже запущена.": [
+    "Setup is already running.",
+    "设置已在运行。"
+  ],
+  "Отпечаток SSH изменился.": [
+    "The SSH fingerprint has changed.",
+    "SSH 指纹已更改。"
+  ],
+  "macOS не открыла Terminal.": [
+    "macOS could not open Terminal.",
+    "macOS 无法打开终端。"
+  ],
+  "Эта попытка устарела. Открой мастер заново.": [
+    "This setup attempt expired. Reopen the wizard.",
+    "本次设置已过期。请重新打开向导。"
+  ],
+  "Введи парольную фразу для нового ключа. macOS может сохранить её в Связке ключей.": [
+    "Enter a passphrase for the new key. macOS can save it in Keychain.",
+    "请输入新密钥的口令。macOS 可将其存储在钥匙串中。"
+  ],
+  "Нет открытой части ключа: {value}": [
+    "Public key file missing: {value}",
+    "缺少公钥文件：{value}"
+  ],
+  "Неверный формат открытого ключа Mac.": [
+    "The Mac public key has an invalid format.",
+    "Mac 公钥格式无效。"
+  ],
+  "Не удалось запустить службу проектов.": [
+    "Could not start the project service.",
+    "无法启动项目服务。"
+  ],
+  "VPS готов. Для администрирования используй vpsdesk-admin с ключом {value}. Вход в аккаунты доступен в блоке «Лимиты агентов».": [
+    "VPS ready. For administration, use vpsdesk-admin with the key {value}. Sign in to your accounts under Agent limits.",
+    "VPS 已就绪。管理服务器时请使用 vpsdesk-admin 和密钥 {value}。可在“智能体额度”中登录账户。"
+  ],
+  "Готово. Вернись в VPS Desk.": [
+    "Done. Return to VPS Desk.",
+    "已完成。请返回 VPS Desk。"
+  ],
+  "Подробности выше в Terminal. После устранения причины повтори мастер.": [
+    "See the details above in Terminal. Fix the issue and run setup again.",
+    "请查看上方终端输出，解决问题后重新运行向导。"
+  ],
+  "Настройка прервана на шаге «{value}».": [
+    "Setup stopped at “{value}”.",
+    "设置在“{value}”步骤中断。"
+  ],
+  "TigerVNC не отвечает через SSH.": [
+    "TigerVNC is not responding over SSH.",
+    "TigerVNC 未通过 SSH 响应。"
+  ],
+  "Сначала подключи VPS в мастере.": [
+    "Connect a VPS in the setup wizard first.",
+    "请先在设置向导中连接 VPS。"
+  ],
+  "Не удалось настроить сочетания через SSH. Проверь подключение к VPS.": [
+    "Could not configure shortcuts over SSH. Check the VPS connection.",
+    "无法通过 SSH 配置快捷键。请检查 VPS 连接。"
+  ],
+  "XFCE не подтвердил настройку сочетаний.": [
+    "XFCE did not confirm the shortcut settings.",
+    "XFCE 未确认快捷键设置。"
+  ],
+  "Экран открыт. Не удалось подготовить клавиатуру. Открой настройки VPS Desk и нажми «Включить ⌘C и ⌘V».": [
+    "The desktop is open, but the keyboard could not be prepared. Open VPS Desk settings and enable ⌘C and ⌘V.",
+    "桌面已打开，但键盘未就绪。请在 VPS Desk 设置中启用 ⌘C 和 ⌘V。"
+  ],
+  "Не удалось открыть TigerVNC Viewer. Установи его на Mac: brew install --cask tigervnc.": [
+    "Could not open TigerVNC Viewer. Install it on this Mac with brew install --cask tigervnc.",
+    "无法打开 TigerVNC Viewer。请在 Mac 上运行 brew install --cask tigervnc 安装。"
+  ],
+  "Рабочий стол ещё не готов.": [
+    "The desktop is not ready yet.",
+    "桌面尚未就绪。"
+  ],
+  "Не удалось подключиться к рабочему столу через SSH.": [
+    "Could not connect to the desktop over SSH.",
+    "无法通过 SSH 连接桌面。"
+  ],
+  "Не удалось открыть SSH-туннель для TigerVNC Viewer.": [
+    "Could not open an SSH tunnel for TigerVNC Viewer.",
+    "无法为 TigerVNC Viewer 打开 SSH 隧道。"
+  ],
+  "Неизвестное действие рабочего стола.": [
+    "Unknown desktop action.",
+    "未知的桌面操作。"
+  ],
+  "Мастер уже работает.": [
+    "Setup is already running.",
+    "设置向导已在运行。"
+  ],
+  "VPS вернул некорректный список файлов.": [
+    "The VPS returned an invalid file list.",
+    "VPS 返回了无效的文件列表。"
+  ],
+  "VPS вернул некорректные данные файла.": [
+    "The VPS returned invalid file data.",
+    "VPS 返回了无效的文件数据。"
+  ],
+  "Дождись завершения текущей операции.": [
+    "Wait for the current operation to finish.",
+    "请等待当前操作完成。"
+  ],
+  "На Mac закончилось место.": [
+    "This Mac is out of disk space.",
+    "Mac 磁盘空间不足。"
+  ],
+  "Проверь доступ VPS Desk к папке «Загрузки» в настройках macOS.": [
+    "Check VPS Desk’s access to Downloads in macOS settings.",
+    "请在 macOS 设置中检查 VPS Desk 对“下载”文件夹的访问权限。"
+  ],
+  "Не удалось получить файлы. Проверь подключение и доступ к папке загрузок.": [
+    "Could not retrieve the files. Check the connection and access to the downloads folder.",
+    "无法获取文件。请检查连接和下载文件夹的访问权限。"
+  ],
+  "Приложение закрывается.": [
+    "The app is closing.",
+    "应用正在关闭。"
+  ],
+  "VPS перестал передавать данные. Проверь SSH и повтори.": [
+    "The VPS stopped sending data. Check SSH and try again.",
+    "VPS 已停止发送数据。请检查 SSH 后重试。"
+  ],
+  "В папке больше 10 000 файлов. Перемести часть файлов в подпапку на VPS.": [
+    "The folder contains over 10,000 files. Move some files to a subfolder on the VPS.",
+    "文件夹内有超过 10,000 个文件。请将部分文件移入 VPS 上的子文件夹。"
+  ],
+  "Файл или папка загрузок на VPS изменились либо недоступны. Обнови список.": [
+    "The file or downloads folder on the VPS changed or is unavailable. Refresh the list.",
+    "VPS 上的文件或下载文件夹已更改或不可用。请刷新列表。"
+  ],
+  "Соединение с VPS прервано. Проверь SSH и повтори.": [
+    "The VPS connection was lost. Check SSH and try again.",
+    "与 VPS 的连接已中断。请检查 SSH 后重试。"
+  ],
+  "Список файлов слишком велик.": [
+    "The file list is too large.",
+    "文件列表过大。"
+  ],
+  "Обнови список файлов этого VPS.": [
+    "Refresh the file list for this VPS.",
+    "请刷新此 VPS 的文件列表。"
+  ],
+  "Выбери файлы из текущего списка.": [
+    "Select files from the current list.",
+    "请从当前列表中选择文件。"
+  ],
+  "Размер файла на VPS изменился. Обнови список.": [
+    "The file size changed on the VPS. Refresh the list.",
+    "VPS 上的文件大小已更改。请刷新列表。"
+  ],
+  "Файл получен не полностью. Повтори скачивание.": [
+    "The download is incomplete. Download the file again.",
+    "文件下载不完整。请重新下载。"
+  ],
+  "Неверный ID": [
+    "Invalid ID",
+    "ID 无效"
+  ],
+  "Сеанс на VPS отсутствует. Возможно, VPS перезапускался.": [
+    "This session is missing on the VPS. The VPS may have restarted.",
+    "VPS 上找不到此会话。VPS 可能已重启。"
+  ],
+  "Небезопасный временный каталог": [
+    "Unsafe temporary directory",
+    "临时目录不安全"
+  ],
+  "Слишком большой проект": [
+    "Project is too large",
+    "项目过大"
+  ],
+  "ID занят другим снимком": [
+    "Another snapshot already uses this ID",
+    "另一个快照已使用此 ID"
+  ],
+  "Слишком большой запрос": [
+    "Request is too large",
+    "请求过大"
+  ],
+  "Неизвестное действие рабочего стола": [
+    "Unknown desktop action",
+    "未知的桌面操作"
+  ],
+  "Рабочий стол Ubuntu не запущен. Открой «Экран VPS» и войди в сеанс.": [
+    "The Ubuntu desktop is not running. Open VPS screen and sign in.",
+    "Ubuntu 桌面未运行。请打开“VPS 屏幕”并登录。"
+  ],
+  "Приложение Ubuntu не найдено": [
+    "Ubuntu application not found",
+    "找不到 Ubuntu 应用"
+  ],
+  "Ubuntu не смогла открыть окно. Проверь «Экран VPS».": [
+    "Ubuntu could not open a window. Check the VPS screen.",
+    "Ubuntu 无法打开窗口。请查看 VPS 屏幕。"
+  ],
+  "Antigravity · квота недоступна. Проверь вход на VPS.": [
+    "Antigravity quota unavailable. Check your sign-in on the VPS.",
+    "无法获取 Antigravity 额度。请检查 VPS 上的登录状态。"
+  ],
+  "Не удалось прочитать квоту.": [
+    "Could not read quota information.",
+    "无法读取额度信息。"
+  ],
+  "Неизвестный агент": [
+    "Unknown agent",
+    "未知的智能体"
+  ],
+  "Дождись завершения текущего ответа": [
+    "Wait for the current reply to finish",
+    "请等待当前回复完成"
+  ],
+  "Некорректная модель": [
+    "Invalid model",
+    "模型无效"
+  ],
+  "Некорректное сообщение": [
+    "Invalid message",
+    "消息无效"
+  ],
+  "Неизвестная команда": [
+    "Unknown command",
+    "未知命令"
+  ],
+  "Агент ещё работает": [
+    "The agent is still running",
+    "智能体仍在运行"
+  ],
+  "Процесс агента остановился. Сохранившиеся файлы доступны для проверки.": [
+    "The agent process stopped. The saved files are available for review.",
+    "智能体进程已停止。可审核已保存的文件。"
+  ],
+  "Сначала останови агента": [
+    "Stop the agent first",
+    "请先停止智能体"
+  ],
+  "Удаление рабочей копии ещё выполняется. Повтори завершение.": [
+    "The working copy is still being deleted. Try finishing the session again.",
+    "仍在删除工作副本。请再次尝试结束会话。"
+  ],
+  "Папка состояния должна иметь абсолютный путь": [
+    "The state directory needs an absolute path",
+    "状态目录必须使用绝对路径"
+  ],
+  "Небезопасный каталог управляющего сокета": [
+    "Unsafe control socket directory",
+    "控制套接字目录不安全"
+  ],
+  "Сначала подключи VPS в настройках.": [
+    "Connect a VPS in Settings first.",
+    "请先在设置中连接 VPS。"
+  ],
+  "Сеанс не найден": [
+    "Session not found",
+    "找不到会话"
+  ],
+  "VPS превысил максимальный размер снимка": [
+    "The VPS exceeded the maximum snapshot size",
+    "VPS 快照超出大小上限"
+  ],
+  "Ответ VPS превышает лимит": [
+    "The VPS response exceeds the limit",
+    "VPS 响应超出上限"
+  ],
+  "SSH недоступен. {value}": [
+    "SSH unavailable. {value}",
+    "SSH 不可用。{value}"
+  ],
+  "Сеанс не ответил. Повтори подключение.": [
+    "The session did not respond. Reconnect and try again.",
+    "会话未响应。请重新连接后再试。"
+  ],
+  "Выбери рабочий проект": [
+    "Choose a project folder",
+    "请选择项目文件夹"
+  ],
+  "Выбери папку конкретного проекта": [
+    "Choose a specific project folder",
+    "请选择具体项目的文件夹"
+  ],
+  "Выбери папку ещё раз": [
+    "Choose the folder again",
+    "请重新选择文件夹"
+  ],
+  "Некорректный выбор файлов": [
+    "Invalid file selection",
+    "所选文件无效"
+  ],
+  "Выбор файлов устарел. Открой проект ещё раз.": [
+    "The file selection expired. Open the project again.",
+    "所选文件已失效。请重新打开项目。"
+  ],
+  "На Mac не осталось выбранных файлов.": [
+    "None of the selected files remain on this Mac.",
+    "这台 Mac 上已没有所选文件。"
+  ],
+  "Исходную папку заменили или переместили": [
+    "The original folder was replaced or moved",
+    "原始文件夹已被替换或移动"
+  ],
+  "На Mac не осталось выбранных файлов. Через «Новый проект» выбери файлы заново.": [
+    "None of the selected files remain on this Mac. Choose New project to select files again.",
+    "这台 Mac 上已没有所选文件。请通过“新建项目”重新选择文件。"
+  ],
+  "Снимок сохранён на Mac. Повтори отправку. {value}": [
+    "Snapshot saved on this Mac. Try sending again. {value}",
+    "快照已保存到 Mac。请重新发送。{value}"
+  ],
+  "Сначала получи изменения": [
+    "Fetch changes first",
+    "请先获取更改"
+  ],
+  "Исходная папка недоступна": [
+    "The original folder is unavailable",
+    "原始文件夹不可用"
+  ],
+  "Сгенерированные": [
+    "Generated",
+    "生成文件"
+  ],
+  "Тесты": [
+    "Tests",
+    "测试"
+  ],
+  "Код": [
+    "Code",
+    "代码"
+  ],
+  "Неизвестный файл": [
+    "Unknown file",
+    "未知文件"
+  ],
+  "Список изменений устарел": [
+    "The change list is out of date",
+    "更改列表已过期"
+  ],
+  "Неверный выбор файла": [
+    "Invalid file selection",
+    "所选文件无效"
+  ],
+  "Конфликт на Mac: {value}": [
+    "Conflict on this Mac: {value}",
+    "Mac 上存在冲突：{value}"
+  ],
+  "Для новой версии ранее принятого файла выбери файл целиком": [
+    "Select the entire file to accept a new version of a previously accepted file",
+    "要接受已采纳文件的新版本，请选择整个文件"
+  ],
+  "Файл изменился после просмотра: {value}": [
+    "File changed since review: {value}",
+    "文件在审核后已更改：{value}"
+  ],
+  "Прерванный запрос. Создай новый запрос.": [
+    "The request was interrupted. Create a new request.",
+    "请求已中断。请创建新请求。"
+  ],
+  "Запрошено": [
+    "Requested",
+    "已请求"
+  ],
+  "Разрешение истекло или отозвано": [
+    "Permission expired or was revoked",
+    "权限已过期或已被撤销"
+  ],
+  "Сначала заверши активный проект.": [
+    "Finish the active project first.",
+    "请先结束当前项目。"
+  ],
+  "Подключённый сервер изменился. Открой настройки ещё раз.": [
+    "The connected server changed. Reopen Settings.",
+    "连接的服务器已更改。请重新打开设置。"
+  ],
+  "Дождись завершения мастера настройки.": [
+    "Wait for setup to finish.",
+    "请等待设置向导完成。"
+  ],
+  "Некорректное действие": [
+    "Invalid action",
+    "操作无效"
+  ],
+  "Выбор модели доступен в открытом чате": [
+    "Choose a model in an open chat",
+    "请在打开的聊天中选择模型"
+  ],
+  "Повторная отправка недоступна": [
+    "Resending is unavailable",
+    "无法重新发送"
+  ],
+  "Сеанс закрыт": [
+    "Session closed",
+    "会话已关闭"
+  ],
+  "Неверное сообщение": [
+    "Invalid message",
+    "消息无效"
+  ],
+  "Уже есть сообщение, ожидающее отправки": [
+    "A message is already waiting to be sent",
+    "已有消息正在等待发送"
+  ],
+  "Запрос больше не активен": [
+    "The request is no longer active",
+    "请求已失效"
+  ],
+  "Открой активный сеанс": [
+    "Open an active session",
+    "请打开活动会话"
+  ],
+  "Некорректный сервис или инструмент": [
+    "Invalid service or tool",
+    "服务或工具无效"
+  ],
+  "Сообщение ожидает отправки. Дождись доставки или нажми «Остановить».": [
+    "A message is waiting to be sent. Wait for delivery or click Stop.",
+    "有一条消息正在等待发送。请等待送达，或点击“停止”。"
+  ],
+  "Неизвестное действие": [
+    "Unknown action",
+    "未知操作"
+  ],
+  "VPS Desk уже запущен": [
+    "VPS Desk is already running",
+    "VPS Desk 已在运行"
+  ],
+  "Нет свободных кодов клавиатуры. Выйди из XFCE, войди и повтори настройку.": [
+    "No keyboard codes are available. Sign out of XFCE, sign in again and retry setup.",
+    "没有可用的键码。请退出 XFCE 并重新登录，然后重试设置。"
+  ],
+  "Открой рабочий стол XFCE и повтори настройку сочетаний.": [
+    "Open the XFCE desktop and try configuring shortcuts again.",
+    "请打开 XFCE 桌面，再次配置快捷键。"
+  ],
+  "Не удалось подготовить клавиатуру X11. Проверь xmodmap и повтори настройку.": [
+    "Could not prepare the X11 keyboard. Check xmodmap and retry setup.",
+    "无法准备 X11 键盘。请检查 xmodmap 并重试设置。"
+  ],
+  "Служба сочетаний XFCE ещё не готова. Повтори настройку.": [
+    "The XFCE shortcut service is not ready yet. Try setup again.",
+    "XFCE 快捷键服务尚未就绪。请重试设置。"
+  ],
+  "Включи пользовательские сочетания в настройках клавиатуры XFCE и повтори настройку.": [
+    "Enable custom shortcuts in XFCE keyboard settings and retry setup.",
+    "请在 XFCE 键盘设置中启用自定义快捷键，然后重试。"
+  ],
+  "В настройках клавиатуры XFCE уже заняты сочетания {value}. Освободи их и нажми кнопку ещё раз.": [
+    "These shortcuts are already assigned in XFCE keyboard settings: {value}. Remove their assignments and click the button again.",
+    "XFCE 键盘设置中已占用这些快捷键：{value}。请解除占用后再次点击按钮。"
+  ],
+  "XFCE не сохранил сочетание. Повтори настройку.": [
+    "XFCE did not save the shortcut. Try setup again.",
+    "XFCE 未保存快捷键。请重试设置。"
+  ],
+  "Сочетания ⌘C и ⌘V включены для русской и английской раскладок.": [
+    "⌘C and ⌘V are enabled for Russian and English keyboard layouts.",
+    "已为俄语和英语键盘布局启用 ⌘C 和 ⌘V。"
+  ],
+  "Сочетания не настроены.": [
+    "Shortcuts are not configured.",
+    "快捷键尚未配置。"
+  ],
+  "Клавиатура готова.": [
+    "The keyboard is ready.",
+    "键盘已就绪。"
+  ],
+  "Проверь доступ к пакетам Ubuntu и рабочему столу XFCE, затем повтори настройку.": [
+    "Check access to the Ubuntu packages and XFCE desktop, then retry setup.",
+    "请检查能否访问 Ubuntu 软件包和 XFCE 桌面，然后重试设置。"
+  ],
+  "Агент не успел вернуть список моделей": [
+    "The agent timed out while retrieving the model list",
+    "智能体获取模型列表超时"
+  ],
+  "CLI завершился. {value}": [
+    "The CLI exited. {value}",
+    "CLI 已退出。{value}"
+  ],
+  "Задача остановлена пользователем.": [
+    "The user stopped the task.",
+    "用户已停止任务。"
+  ],
+  "Эта модель больше недоступна. Обнови список моделей в чате.": [
+    "This model is no longer available. Refresh the model list in the chat.",
+    "此模型已不可用。请刷新聊天中的模型列表。"
+  ],
+  "Ошибка запуска Claude": [
+    "Could not start Claude",
+    "无法启动 Claude"
+  ],
+  "Пользователь не разрешил действие": [
+    "The user denied the action",
+    "用户拒绝了此操作"
+  ],
+  "Проверь авторизацию Claude Code на VPS": [
+    "Check the Claude Code sign-in on the VPS",
+    "请检查 VPS 上 Claude Code 的登录状态"
+  ],
+  "Ошибка Antigravity": [
+    "Antigravity error",
+    "Antigravity 错误"
+  ],
+  "Инструмент": [
+    "Tool",
+    "工具"
+  ],
+  "Действие Antigravity": [
+    "Antigravity action",
+    "Antigravity 操作"
+  ],
+  "Antigravity не подтвердил выбранную модель. Обнови список моделей.": [
+    "Antigravity did not confirm the selected model. Refresh the model list.",
+    "Antigravity 未确认所选模型。请刷新模型列表。"
+  ],
+  "Конфликт имён файлов: {value}": [
+    "File name conflict: {value}",
+    "文件名冲突：{value}"
+  ],
+  "Недопустимый путь": [
+    "Invalid path",
+    "路径无效"
+  ],
+  "Папка заменена или является ссылкой: {value}": [
+    "Folder was replaced or is a symbolic link: {value}",
+    "文件夹已被替换或为符号链接：{value}"
+  ],
+  "Неподдерживаемый тип или размер: {value}": [
+    "Unsupported type or size: {value}",
+    "不支持的类型或大小：{value}"
+  ],
+  "Файл изменил тип: {value}": [
+    "File type changed: {value}",
+    "文件类型已更改：{value}"
+  ],
+  "Файл меняется во время чтения: {value}": [
+    "File changed while being read: {value}",
+    "文件在读取时发生变化：{value}"
+  ],
+  "Выбери более узкую папку проекта": [
+    "Choose a smaller project subfolder",
+    "请选择范围更小的项目子文件夹"
+  ],
+  "Снимок поддерживает обычные файлы до 48 МиБ. Проверь файл на VPS: {value}": [
+    "Snapshots support regular files up to 48 MiB. Check the file on the VPS: {value}",
+    "快照支持不超过 48 MiB 的普通文件。请检查 VPS 上的文件：{value}"
+  ],
+  "Слишком много файлов. Выбери подпапку.": [
+    "Too many files. Choose a subfolder.",
+    "文件过多。请选择子文件夹。"
+  ],
+  "Обнаружен формат закрытого ключа или токена: {value}": [
+    "Private key or token format detected: {value}",
+    "检测到私钥或令牌格式：{value}"
+  ],
+  "Слишком много файлов": [
+    "Too many files",
+    "文件过多"
+  ],
+  "Файл удалён во время создания снимка: {value}": [
+    "File removed while the snapshot was being created: {value}",
+    "创建快照时文件已被删除：{value}"
+  ],
+  "Снимок превышает 240 МиБ. Выбери меньше файлов.": [
+    "The snapshot exceeds 240 MiB. Select fewer files.",
+    "快照超过 240 MiB。请减少所选文件。"
+  ],
+  "Слишком большой архив": [
+    "Archive is too large",
+    "归档文件过大"
+  ],
+  "Снимок содержит недопустимую запись": [
+    "The snapshot contains an invalid entry",
+    "快照包含无效条目"
+  ],
+  "В снимке обнаружен формат секрета: {value}": [
+    "Potential secret detected in the snapshot: {value}",
+    "快照中检测到疑似机密：{value}"
+  ],
+  "Доступна только приёмка целого файла": [
+    "Only the entire file can be accepted",
+    "只能接受整个文件"
+  ],
+  "Недопустимый фрагмент": [
+    "Invalid hunk",
+    "更改片段无效"
+  ],
+  "Файл изменился на Mac: {value}": [
+    "File changed on this Mac: {value}",
+    "Mac 上的文件已更改：{value}"
+  ],
+  "Ссылка в месте назначения": [
+    "The destination is a symbolic link",
+    "目标是符号链接"
+  ],
+  "Не удалось сохранить атрибуты файла": [
+    "Could not preserve file attributes",
+    "无法保留文件属性"
+  ],
+  "Отменено": [
+    "Canceled",
+    "已取消"
+  ],
+  "Не удалось обновить компоненты VPS Desk на сервере. Проверь подключение и повтори попытку.": [
+    "Could not update VPS Desk components on the server. Check your connection and try again.",
+    "无法更新服务器上的 VPS Desk 组件。请检查连接后重试。"
+  ],
+  "Invalid task directory": [
+    "Invalid task directory",
+    "任务目录无效",
+    "Недопустимый каталог задачи"
+  ],
+  "Invalid operation": [
+    "Invalid operation",
+    "操作无效",
+    "Недопустимая операция"
+  ],
+  "Invalid release path": [
+    "Invalid release path",
+    "发布路径无效",
+    "Недопустимый путь версии"
+  ],
+  "Invalid task": [
+    "Invalid task",
+    "任务无效",
+    "Недопустимая задача"
+  ],
+  "SSH недоступен. Проверь подключение к VPS.": [
+    "SSH is unavailable. Check your connection to the VPS.",
+    "SSH 不可用。请检查与 VPS 的连接。"
+  ]
+}

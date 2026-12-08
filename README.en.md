@@ -32,14 +32,16 @@ The script builds a universal Mac app with its own Python runtime and signs it l
 
 ## Your first session
 
-The app's controls are labelled in Russian.
+Choose English, Russian, or Simplified Chinese in **Settings → Language**. If the selected files contain text resembling a key or token, review the listed paths and check only the files you want to send to the agent.
 
-1. Open **Настройки** (Settings), enter the VPS address, and select **Проверить SSH** (Check SSH). Compare the host key fingerprint with the one in your hosting provider’s console. Keep access to that console for recovery. The wizard enables the UFW firewall and disables both root login and password authentication over SSH.
-2. Select **Настроить сервер** (Set up server). Once setup finishes, sign in to your agent account from **Лимиты агентов** (Agent limits).
-3. Select **Новый проект** (New project), choose a folder, and select the files to send. Give the agent a task in chat. If you close the app, a running task continues on the VPS until it needs your input or data from your Mac.
-4. Select **Проверить изменения** (Review changes), select the changes you want, and choose **Применить на Mac** (Apply on Mac). If you’ve edited the same file on your Mac in the meantime, the app flags the conflict.
+1. Open **Settings**, enter the VPS address, and select **Check SSH**. Compare the host key fingerprint with the one in your hosting provider’s console. Keep access to that console for recovery. The wizard enables the UFW firewall and disables both root login and password authentication over SSH.
+2. Select **Set up server**. Once setup finishes, sign in to your agent account from **Agent limits**.
+3. Select **New project**, choose a folder, and select the files to send. Give the agent a task in chat. If you close the app, a running task continues on the VPS until it needs your input or data from your Mac.
+4. Select **Review changes**, select the changes you want, and choose **Apply on Mac**. If you’ve edited the same file on your Mac in the meantime, the app flags the conflict.
 
 The working copy lives on the VPS. Your Mac stores the session history and snapshots. You grant log access separately for a specific service. If you enable it, your local MCP server must remove secrets and personal data before sending logs to the agent.
+
+Open **MCP** in a chat to choose tools and permissions from this Mac, or add your own stdio server from a JSON or TOML configuration.
 
 For details on VPS setup, data storage, multiple chats per project, and file downloads, see the [user guide in Russian](docs/usage.md).
 

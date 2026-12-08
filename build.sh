@@ -8,7 +8,7 @@ trap 'rm -rf "$staging"' EXIT
 app="$staging/VPS Desk.app"
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
 for arch in arm64 x86_64; do
-  /usr/bin/swiftc -target "$arch-apple-macos12.0" -swift-version 5 -O -module-cache-path "$out/module-cache" -framework AppKit -framework WebKit App.swift -o "$out/VPSDesk-$arch"
+  /usr/bin/swiftc -target "$arch-apple-macos12.0" -swift-version 5 -O -module-cache-path "$out/module-cache" -framework AppKit -framework WebKit App.swift TerminalBridge.swift -o "$out/VPSDesk-$arch"
 done
 /usr/bin/lipo -create "$out/VPSDesk-arm64" "$out/VPSDesk-x86_64" -output "$app/Contents/MacOS/VPSDesk"
 /usr/bin/swiftc -swift-version 5 -module-cache-path "$out/module-cache" -framework AppKit Icon.swift -o "$out/make-icon"
@@ -16,7 +16,11 @@ mkdir -p "$app/Contents/Resources/icons"
 "$out/make-icon" "$out/AppIcon.iconset" "$app/Contents/Resources/icons"
 /usr/bin/iconutil -c icns "$out/AppIcon.iconset" -o "$app/Contents/Resources/VPSDesk.icns"
 cp Info.plist "$app/Contents/"
-cp index.html style.css brand.png ui.js setup-ui.js downloads-ui.js fileset.py desk.py downloads.py download_source.py broker.py release deploy.py provision.py provision_guest.py clipboard_setup.py clipboard_key.py remote.py project_logs.py providers.py quota.py "$app/Contents/Resources/"
+cp index.html style.css brand.png ui.js setup-ui.js downloads-ui.js mcp-ui.js web-i18n.js system-messages.js system-messages.json fileset.py desk.py downloads.py download_source.py broker.py mcp_client.py chat_mcp.py project_mcp.py release deploy.py provision.py provision_guest.py clipboard_setup.py clipboard_key.py remote.py project_logs.py providers.py quota.py "$app/Contents/Resources/"
+cp terminal_session.py terminal-ui.js terminal-screen.html terminal-screen.js "$app/Contents/Resources/"
+mkdir -p "$app/Contents/Resources/vendor"
+cp -R vendor/xterm "$app/Contents/Resources/vendor/"
+cp -R ru.lproj en.lproj zh-Hans.lproj "$app/Contents/Resources/"
 for arch in arm64 x86_64; do
   if [[ "$arch" = arm64 ]]; then
     runtime="${VPSDESK_PY_ARM64:-$HOME/.local/share/uv/python/cpython-3.12-macos-aarch64-none}"

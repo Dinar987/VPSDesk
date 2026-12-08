@@ -70,10 +70,11 @@ function icon(name) {
   return image;
 }
 const states = {
-  ready: "Готов",
-  running: "Агент работает",
-  queued: "В очереди",
-  permission: "Нужно решение",
+  get terminal() { return uiLabel("Открыт CLI"); },
+  get ready() { return uiLabel("Готов"); },
+  get running() { return uiLabel("Агент работает"); },
+  get queued() { return uiLabel("В очереди"); },
+  get permission() { return uiLabel("Нужно решение"); },
 };
 const labels = { claude: "Claude Code", agy: "Antigravity" },
   pending = new Map(),
@@ -97,8 +98,8 @@ let serverName = "", chatLimit = 400,
   isTick = false,
   actionBusy = false;
 const fmt = (n) =>
-  n < 1024 ? n + " Б" : n < 1048576 ? Math.round(n / 1024) + " КБ" : (n / 1048576).toFixed(1) + " МБ";
-const timeLabel = (t) => new Date(t * 1000).toLocaleTimeString("ru", { hour: "2-digit", minute: "2-digit" });
+  n < 1024 ? n + uiLabel(" Б") : n < 1048576 ? Math.round(n / 1024) + uiLabel(" КБ") : (n / 1048576).toFixed(1) + uiLabel(" МБ");
+const timeLabel = (t) => new Date(t * 1000).toLocaleTimeString(window.vpsDeskLanguage, { hour: "2-digit", minute: "2-digit" });
 const uuid = () =>
   Array.from(crypto.getRandomValues(new Uint8Array(16)), (b) => b.toString(16).padStart(2, "0")).join("");
 function call(op, params = {}) {
@@ -119,15 +120,17 @@ window.deskStopped = () => {
   pending.clear();
   note("Локальная служба завершилась. Открой приложение заново.");
 };
+let currentNotice = "";
 function note(t) {
+  currentNotice = t;
   const n = $("#notice");
   n.hidden = !t;
-  n.textContent = t || "";
+  n.textContent = typeof t === "function" ? t() : appMessage(t);
 }
 function conn(ok) {
   network = ok;
-  $("#conn").textContent = ok ? "SSH подключён" : "Нет связи с VPS";
-  $("#connectionText").textContent = ok ? serverName : "Переподключение автоматически";
+  $("#conn").textContent = ok ? uiLabel("SSH подключён") : uiLabel("Нет связи с VPS");
+  $("#connectionText").textContent = ok ? serverName : uiLabel("Переподключение автоматически");
 }
 function action(fn) {
   return async () => {
@@ -149,25 +152,26 @@ async function refresh() {
   const changed = serverName !== home.server;
   serverName = home.server;
   if (changed) {
+    network = null;
     lastLimits = null;
-    $("#clipboardFeedback").textContent = "";
+    setupLabel($("#clipboardFeedback"), () => "");
     showClipboardSettings();
   }
   if (!serverName || changed) {
-    $("#conn").textContent = serverName || "VPS не подключён";
-    $("#connectionText").textContent = serverName ? "Подключение по ключу" : "Открой мастер настройки";
+    $("#conn").textContent = serverName || uiLabel("VPS не подключён");
+    $("#connectionText").textContent = serverName ? uiLabel("Подключение по ключу") : uiLabel("Открой мастер настройки");
   }
-  $("#homeNew").textContent = serverName ? "Выбрать папку…" : "Подключить VPS…";
+  $("#homeNew").textContent = serverName ? uiLabel("Выбрать папку…") : uiLabel("Подключить VPS…");
   $("#vnc").disabled = $("#flow").disabled = $("#downloads").disabled = !serverName;
   $$(".limits").forEach((b) => b.disabled = !serverName);
   drawSide();
   return home.lastChat;
 }
-const sessionDate = (s) => new Date(s.created * 1000).toLocaleString("ru", {
+const sessionDate = (s) => new Date(s.created * 1000).toLocaleString(window.vpsDeskLanguage, {
   day: "numeric", month: "short", hour: "2-digit", minute: "2-digit",
 });
 let sidebarFingerprint = "";
-const chatTitle = (s) => s?.title || (s?.number ? "Чат " + s.number : "Новый чат");
+const chatTitle = (s) => s?.title || (s?.number ? uiLabel("Чат ") + s.number : uiLabel("Новый чат"));
 function drawSide() {
   const key = JSON.stringify([id, all.map((s) => [s.id, s.path, s.title, s.status, s.phase])]);
   if (key === sidebarFingerprint) return;
@@ -195,24 +199,29 @@ function drawSide() {
     }
     if (s.path !== active.path) continue;
     const label = chatTitle(s);
-    const status = { missing: "Копия на VPS утрачена", closed: "Завершён", upload: "Ожидает отправки" }[s.status];
+    const status = { missing: uiLabel("Копия на VPS утрачена"), closed: uiLabel("Завершён"), upload: uiLabel("Ожидает отправки") }[s.status];
     const activity = s.status === "open" && s.id !== id && s.phase !== "ready" ? states[s.phase] : "";
     sideButton(sessions, "bubble.left", label, [label, sessionDate(s), status || states[s.phase]].join(" · "),
       s.id === id, s.id, activity);
   }
 }
 async function openTask(sid) {
+  stopCLI();
+  $("#returnToChat").hidden = true;
+  statusCLI("");
   if (id) drafts.set(id, $("#prompt").value);
   id = sid;
   const current = all.find((s) => s.id === sid);
   $("#prompt").value = drafts.get(sid) || "";
-  $("#agent").value = current?.agent || "claude";
-  $("#model").replaceChildren(new Option("Модель сеанса", ""));
+  $("#agent").value = $("#terminalAgent").value = current?.agent || "claude";
+  $("#model").replaceChildren(new Option(uiLabel("Модель сеанса"), ""));
   delete $("#model").dataset.key;
   $("#model").disabled = true;
   chatLimit = 400;
   $("#discard").hidden = true;
   task = null;
+  $("#logApproval").hidden = true;
+  $("#mcpOpen").hidden = $("#mcpAsk").hidden = true;
   review = null;
   snapshotSeq = null;
   focusFile = null;
@@ -228,9 +237,9 @@ async function openTask(sid) {
   chatFingerprint = "";
   $("#workspace").hidden = false;
   $("#home").hidden = true;
-  $("#diffpane").replaceChildren(el("div", "empty", "Выбери файл для сравнения."));
+  $("#diffpane").replaceChildren(el("div", "empty", uiLabel("Выбери файл для сравнения.")));
   $("#projectTitle").textContent = chatTitle(current);
-  $("#location").textContent = current?.name || "Проект";
+  $("#location").textContent = current?.name || uiLabel("Проект");
   $("#location").title = current?.path || "";
   $("#crumbSession").hidden = false;
   setTab("chat");
@@ -281,11 +290,11 @@ function update(v) {
   $("#location").title = v.path;
   $("#phase").textContent =
     v.status === "missing"
-      ? "Копия завершена на VPS"
+      ? uiLabel("Копия завершена на VPS")
       : v.status === "closed"
-        ? "Завершён"
+        ? uiLabel("Завершён")
         : v.outbox
-          ? "Ждёт отправки"
+          ? uiLabel("Ждёт отправки")
           : states[v.phase] || v.phase;
   $("#finish").hidden = v.status === "closed";
   $("#sessionActions").hidden = v.status === "closed";
@@ -297,15 +306,19 @@ function update(v) {
   const retry = v.status === "upload";
   $("#sendLabel").hidden = !retry;
   $("#send img").hidden = retry;
-  $("#send").setAttribute("aria-label", retry ? "Повторить отправку" : "Отправить сообщение");
-  $("#send").title = retry ? "Повторить отправку" : "Отправить (⌘ Enter)";
+  $("#send").setAttribute("aria-label", retry ? uiLabel("Повторить отправку") : uiLabel("Отправить сообщение"));
+  $("#send").title = retry ? uiLabel("Повторить отправку") : uiLabel("Отправить (⌘ Enter)");
+  $("#returnToChat").hidden = !v.terminalInstance || v.phase !== "terminal";
+  if (v.phase === "terminal") $("#send").title = uiLabel("Сначала выйди из CLI в терминале этой задачи.");
   $("#agent").disabled = v.status !== "open" || v.phase !== "ready" || !!v.outbox;
   updateModels();
-  $("#capture").disabled = v.status !== "open" || v.phase !== "ready";
+  $("#capture").disabled = v.status !== "open" || !["ready", "terminal"].includes(v.phase);
+  renderCLI();
   $("#grant").disabled = v.status !== "open";
   $("#prompt").disabled = v.status !== "open";
   renderMessages();
   renderGrant();
+  renderChatMcp(v);
   renderQuota();
   drawSide();
 }
@@ -335,11 +348,11 @@ function updateModels() {
   const chosen = modelSelections.get(key) || "";
   // Polling runs while a native select menu may be open.
   if (select.dataset.key !== key || select.renderedList !== list || select.dataset.chosen !== chosen) {
-    const options = [new Option(list?.loading ? "Загрузка моделей…" : "Модель сеанса", "")];
+    const options = [new Option(list?.loading ? uiLabel("Загрузка моделей…") : uiLabel("Модель сеанса"), "")];
     for (const m of choices) options.push(new Option(m.name, m.id));
     if (chosen && !choices.some((m) => m.id === chosen)) options.push(new Option(chosen, chosen));
     if (list && !list.loading && !list.legacy)
-      options.push(new Option(choices.length ? "Обновить список…" : "Повторить загрузку…", refreshModelsValue));
+      options.push(new Option(choices.length ? uiLabel("Обновить список…") : uiLabel("Повторить загрузку…"), refreshModelsValue));
     select.replaceChildren(...options);
     select.value = chosen;
     select.dataset.key = key;
@@ -347,9 +360,9 @@ function updateModels() {
     select.renderedList = list;
   }
   select.disabled = blocked || !list || !!list.loading || !!list.legacy;
-  select.title = list?.legacy ? "Сеанс открыт прежней версией. Выбор модели доступен в новом сеансе."
-    : list?.failed ? "Не удалось получить модели с VPS. Открой список для повторной загрузки."
-    : "Модель для следующего сообщения";
+  select.title = list?.legacy ? uiLabel("Сеанс открыт прежней версией. Выбор модели доступен в новом сеансе.")
+    : list?.failed ? uiLabel("Не удалось получить модели с VPS. Открой список для повторной загрузки.")
+    : uiLabel("Модель для следующего сообщения");
 }
 $("#agent").onchange = () => {
   const sid = id, agent = $("#agent").value;
@@ -378,7 +391,7 @@ function renderMessages() {
     area.replaceChildren();
     const shown = es.slice(-chatLimit);
     if (es.length > chatLimit) {
-      const previous = el("button", "link", "Ещё сообщения выше · " + (es.length - chatLimit));
+      const previous = el("button", "link", uiLabel("Ещё сообщения выше · ") + (es.length - chatLimit));
       previous.onclick = () => {
         chatLimit += 400;
         renderMessages();
@@ -399,22 +412,22 @@ function renderMessages() {
           "div",
           "who",
           type === "user"
-            ? "Ты"
+            ? uiLabel("Ты")
             : type === "assistant"
-              ? labels[b.agent] || "Агент"
+              ? labels[b.agent] || uiLabel("Агент")
               : type === "tool"
-                ? "Инструмент"
+                ? uiLabel("Инструмент")
                 : type === "error"
-                  ? "Сообщение CLI"
+                  ? uiLabel("Сообщение CLI")
                   : type === "log_request"
-                    ? "Запрос логов"
-                    : "Сеанс",
+                    ? uiLabel("Запрос логов")
+                    : uiLabel("Сеанс"),
         );
       const body = el(
         "div",
         "body",
-        b.text ||
-          (type === "log_request" ? (b.service || "Разрешённый сервис") + " · " + b.minutes + " мин" : ""),
+        (["notice", "system", "status", "error"].includes(type) ? appMessage(b.text) : b.text) ||
+          (type === "log_request" ? (b.service || uiLabel("Разрешённый сервис")) + " · " + b.minutes + uiLabel(" мин") : ""),
       );
       if (type === "user" || type === "assistant") {
         const stamp = el("time", "stamp");
@@ -422,7 +435,7 @@ function renderMessages() {
         if (e.ts && Number.isFinite(date.getTime())) {
           stamp.dateTime = date.toISOString();
           const day = date.toDateString() === new Date().toDateString()
-            ? "Сегодня" : date.toLocaleDateString("ru", { day: "numeric", month: "short" });
+            ? uiLabel("Сегодня") : date.toLocaleDateString(window.vpsDeskLanguage, { day: "numeric", month: "short" });
           stamp.textContent = day + ", " + timeLabel(e.ts);
         }
         const avatar = el("span", "avatar");
@@ -432,7 +445,7 @@ function renderMessages() {
           who.append(stamp);
           n.append(who, body);
         } else {
-          n.setAttribute("aria-label", "Твоё сообщение");
+          n.setAttribute("aria-label", uiLabel("Твоё сообщение"));
           n.append(body, stamp);
         }
       } else n.append(who, body);
@@ -445,8 +458,8 @@ function renderMessages() {
           "div",
           "empty",
           task.status === "open"
-            ? "Выбери агента и отправь первое сообщение."
-            : "В этом сеансе нет сообщений.",
+            ? uiLabel("Выбери агента и отправь первое сообщение.")
+            : uiLabel("В этом сеансе нет сообщений."),
         ),
       );
     if (near || es.length < 4) thread.scrollTop = thread.scrollHeight;
@@ -457,9 +470,9 @@ function renderMessages() {
     p = task.permission;
   box.hidden = !p;
   if (p) {
-    box.replaceChildren(el("strong", "", "Разрешить " + p.title + "?"), el("pre", "", p.details));
+    box.replaceChildren(el("strong", "", uiLabel("Разрешить ") + p.title + "?"), el("pre", "", p.details));
     for (const yes of [false, true]) {
-      const b = el("button", yes ? "primary" : "outline", yes ? "Разрешить один раз" : "Отклонить");
+      const b = el("button", yes ? "primary" : "outline", yes ? uiLabel("Разрешить один раз") : uiLabel("Отклонить"));
       b.onclick = action(async () => {
         await call("permit", { id, request: p.id, allow: yes });
         box.hidden = true;
@@ -469,13 +482,15 @@ function renderMessages() {
   }
 }
 function setTab(t, path = null) {
+  if (tab === "terminal" && t !== tab) { stopCLI(); statusCLI(""); }
   tab = t;
   $$(".tab").forEach((x) => {
     const active = x.dataset.tab === t;
     x.classList.toggle("on", active);
     x.setAttribute("aria-pressed", String(active));
   });
-  for (const k of ["chat", "review", "logs"]) $("#" + k).hidden = k !== t;
+  for (const k of ["chat", "terminal", "review", "logs"]) $("#" + k).hidden = k !== t;
+  if (t === "terminal") renderCLI();
   $("#quotaBtn").hidden = t !== "chat";
   $("#sessionActions").open = false;
   if (t === "review" && review?.files.length && (path || !focusFile)) {
@@ -498,7 +513,7 @@ async function pick() {
   picking = p;
   picked = new Set(p.files.filter((f) => f.selected).map((f) => f.path));
   $("#pickTitle").textContent = p.name;
-  $("#pickPath").textContent = p.path + " · отметь файлы для рабочей копии";
+  $("#pickPath").textContent = p.path + uiLabel(" · отметь файлы для рабочей копии");
   $("#pickFilter").value = "";
   drawPick();
   $("#picker").showModal();
@@ -527,7 +542,7 @@ function drawPick() {
     box.append(l);
   }
   if (data.length > pickCap) {
-    const b = el("button", "more", "Показать ещё");
+    const b = el("button", "more", uiLabel("Показать ещё"));
     b.onclick = () => {
       pickCap += 350;
       drawPick();
@@ -538,14 +553,58 @@ function drawPick() {
 }
 function pickCount() {
   const size = picking.files.reduce((s, f) => s + (picked.has(f.path) ? f.size : 0), 0);
-  $("#pickCount").textContent = picked.size + " файлов · " + fmt(size);
+  $("#pickCount").textContent = picked.size + uiLabel(" файлов · ") + fmt(size);
   $("#start").disabled = !picked.size || size > 240 * 1024 * 1024;
 }
 $("#new").onclick = $("#homeNew").onclick = action(() => serverName ? pick() : openSetup());
+function chooseFlaggedFiles(review) {
+  const dialog = $("#sensitiveReview"), list = $("#sensitiveFiles"), selected = new Set();
+  const safe = review.total - review.paths.length;
+  const update = () => {
+    const count = safe + selected.size;
+    $("#sensitiveCount").textContent = t(
+      `Без предупреждений: ${safe}. Всего к копированию: ${count}.`,
+      `Files without warnings: ${safe}. Total to copy: ${count}.`,
+      `未触发警告的文件：${safe}。共复制 ${count} 个文件。`);
+    $("#sensitiveCopy").disabled = !count;
+  };
+  $("#sensitiveHost").textContent = t("Сервер", "Server", "服务器") + " · " + review.host;
+  list.replaceChildren();
+  for (const path of review.paths) {
+    const label = el("label", "pickrow"), box = document.createElement("input");
+    box.type = "checkbox";
+    box.onchange = () => {
+      if (box.checked) selected.add(path);
+      else selected.delete(path);
+      update();
+    };
+    label.append(box, el("span", "", path));
+    list.append(label);
+  }
+  update();
+  return new Promise(resolve => {
+    let decision = null;
+    $("#sensitiveCancel").onclick = () => dialog.close();
+    $("#sensitiveCopy").onclick = () => { decision = Array.from(selected); dialog.close(); };
+    dialog.addEventListener("close", () => resolve(decision), {once: true});
+    dialog.showModal();
+  });
+}
+async function reviewCopy(result) {
+  while (result.fileReview) {
+    note("");
+    const {token} = result.fileReview;
+    const include = await chooseFlaggedFiles(result.fileReview);
+    result = await call("confirm-files", {token, include});
+    if (include === null) return null;
+  }
+  return result;
+}
 $("#newChat").onclick = action(async () => {
   if (!id) return;
   note("Открываю новый чат…");
-  const r = await call("new-chat", { id });
+  const r = await reviewCopy(await call("new-chat", { id }));
+  if (!r) return;
   await refresh();
   await openTask(r.id);
   note(r.warning || "");
@@ -568,7 +627,8 @@ $("#start").onclick = action(async () => {
   const v = picking;
   $("#picker").close();
   note("Отправляю выбранные файлы…");
-  const r = await call("create", { token: v.token, files: Array.from(picked) });
+  const r = await reviewCopy(await call("create", { token: v.token, files: Array.from(picked) }));
+  if (!r) { $("#picker").showModal(); return; }
   await refresh();
   await openTask(r.id);
   note(r.warning || "");
@@ -617,6 +677,14 @@ $("#stop").onclick = action(async () => {
   if (r.localOnly) note("Сообщение снято из локальной очереди. Остановка на VPS пока не подтверждена.");
   await tick();
 });
+$("#endCLI").onclick = action(async () => {
+  const sid = id, instance = task?.terminalInstance;
+  if (!instance) return;
+  await call("end-cli", {id: sid, instance});
+  const v = await call("tick", {id: sid, after: lastSeq(sid)});
+  update(v);
+  if (sid === id) $("#prompt").focus();
+});
 $("#finish").onclick = action(async () => {
   $("#sessionActions").open = false;
   try {
@@ -638,27 +706,27 @@ $("#discard").onclick = action(async () => {
   note("Рабочая копия на VPS удалена.");
 });
 function quotaInfo(q) {
-  if (!q) return "Claude Code · данные появятся после ответа агента";
+  if (!q) return uiLabel("Claude Code · данные появятся после ответа агента");
   if (q.five_hour || q.seven_day) {
     return ["five_hour", "seven_day"]
       .filter((k) => q[k])
       .map(
         (k) =>
-          (k === "five_hour" ? "Claude · 5 часов" : "Claude · 7 дней") +
-          " · использовано " +
+          (k === "five_hour" ? uiLabel("Claude · 5 часов") : uiLabel("Claude · 7 дней")) +
+          uiLabel(" · использовано ") +
           (q[k].used_percentage ?? "—") +
           "%" +
-          (q[k].resets_at ? " · сброс " + new Date(q[k].resets_at * 1000).toLocaleString("ru") : ""),
+          (q[k].resets_at ? uiLabel(" · сброс ") + new Date(q[k].resets_at * 1000).toLocaleString(window.vpsDeskLanguage) : ""),
       )
       .join("\n");
   }
   return (
     "Claude · " +
-    (q.rateLimitType || "лимит") +
+    (q.rateLimitType || uiLabel("лимит")) +
     " · " +
-    (q.status || "обновлено") +
+    (q.status || uiLabel("обновлено")) +
     (typeof q.utilization === "number" ? " · " + Math.round(q.utilization * 100) + "%" : "") +
-    (q.resetsAt ? " · сброс " + new Date(q.resetsAt * 1000).toLocaleString("ru") : "")
+    (q.resetsAt ? uiLabel(" · сброс ") + new Date(q.resetsAt * 1000).toLocaleString(window.vpsDeskLanguage) : "")
   );
 }
 function formatAgy(value) {
@@ -681,11 +749,11 @@ function formatAgy(value) {
       const reset = node.resetTime || node.reset_time || node.resetsAt || node.resetAt;
       const date = reset ? new Date(typeof reset === "number" && reset < 1e12 ? reset * 1000 : reset) : null;
       rows.push(
-        String(name || "Квота") +
-          " · осталось " +
+        String(name || uiLabel("Квота")) +
+          uiLabel(" · осталось ") +
           pct +
           "%" +
-          (date && !isNaN(date) ? " · сброс " + date.toLocaleString("ru") : ""),
+          (date && !isNaN(date) ? uiLabel(" · сброс ") + date.toLocaleString(window.vpsDeskLanguage) : ""),
       );
     }
     for (const [k, v] of fields)
@@ -696,25 +764,25 @@ function formatAgy(value) {
 }
 function renderQuota() {
   if (!serverName) {
-    $$(".quotaDetails").forEach((box) => box.textContent = "Для запроса лимитов подключи VPS.");
+    $$(".quotaDetails").forEach((box) => box.textContent = uiLabel("Для запроса лимитов подключи VPS."));
     $$(".loginActions").forEach((box) => box.replaceChildren());
     return;
   }
   let rows = [];
   rows.push(
     lastLimits?.claudeLogin === false
-      ? "Claude Code · для входа выполни claude auth login на VPS"
+      ? uiLabel("Claude Code · для входа выполни claude auth login на VPS")
       : quotaInfo(task?.quota || lastLimits?.claudeQuota),
   );
   if (lastLimits?.agy) {
     const v = lastLimits.agy;
     rows.push("Antigravity\n" + formatAgy(v));
-  } else rows.push(lastLimits?.agyError || "Antigravity · обнови квоту");
+  } else rows.push(appMessage(lastLimits?.agyError) || uiLabel("Antigravity · обнови квоту"));
   for (const box of $$(".loginActions")) {
     box.replaceChildren();
     for (const [target, label, show] of [
-      ["claude-login", "Войти в Claude Code на VPS", lastLimits?.claudeLogin === false],
-      ["agy-login", "Войти в Antigravity на VPS", !!lastLimits?.agyError],
+      ["claude-login", uiLabel("Войти в Claude Code на VPS"), lastLimits?.claudeLogin === false],
+      ["agy-login", uiLabel("Войти в Antigravity на VPS"), !!lastLimits?.agyError],
     ])
       if (show) {
         const b = el("button", "link", label);
@@ -722,11 +790,11 @@ function renderQuota() {
         box.append(b);
       }
   }
-  if (lastLimits?.at) rows.push("Обновлено " + timeLabel(lastLimits.at));
+  if (lastLimits?.at) rows.push(uiLabel("Обновлено ") + timeLabel(lastLimits.at));
   $$(".quotaDetails").forEach((n) => (n.textContent = rows.join("\n")));
   $("#quotaBtn").textContent = task?.quota?.five_hour
-    ? "5 ч · " + task.quota.five_hour.used_percentage + "% использовано"
-    : "Лимиты";
+    ? uiLabel("5 ч · ") + task.quota.five_hour.used_percentage + uiLabel("% использовано")
+    : uiLabel("Лимиты");
 }
 $$(".limits").forEach(
   (b) =>
@@ -748,23 +816,23 @@ function renderChatFiles() {
   if (!review) return;
   $("#chatReview").hidden = false;
   $("#snapshotCaption").hidden = !files.length;
-  list.setAttribute("aria-label", "Файлы последнего снимка");
+  list.setAttribute("aria-label", uiLabel("Файлы последнего снимка"));
   if (!files.length) {
-    list.append(el("small", "snapshotNote", "В последнем снимке нет изменений."));
+    list.append(el("small", "snapshotNote", uiLabel("В последнем снимке нет изменений.")));
     return;
   }
   for (const f of files.slice(0, 3)) {
     const b = el("button", "chatFile");
-    const change = { add: "Добавлен", delete: "Удалён", edit: "Изменён" }[f.kind] || "Изменён";
+    const change = { add: uiLabel("Добавлен"), delete: uiLabel("Удалён"), edit: uiLabel("Изменён") }[f.kind] || uiLabel("Изменён");
     b.append(icon("doc"), el("span", "fileName", f.path),
       el("span", "changeKind", { add: "+", delete: "−", edit: "+ −" }[f.kind] || ""));
-    b.title = change + " · " + f.path + " · последний снимок";
-    b.setAttribute("aria-label", change + " · " + f.path + ". Открыть сравнение");
+    b.title = change + " · " + f.path + uiLabel(" · последний снимок");
+    b.setAttribute("aria-label", change + " · " + f.path + uiLabel(". Открыть сравнение"));
     b.onclick = () => setTab("review", f.path);
     list.append(b);
   }
   if (files.length > 3) {
-    const more = el("button", "extraFiles", "Ещё файлов · " + (files.length - 3));
+    const more = el("button", "extraFiles", uiLabel("Ещё файлов · ") + (files.length - 3));
     more.onclick = () => setTab("review");
     list.append(more);
   }
@@ -774,14 +842,14 @@ $("#reviewFromChat").onclick = action(async () => {
   if (canCapture && !selection.size && (!review || (network !== false && snapshotSeq !== lastSeq(id)))) {
     const button = $("#reviewFromChat");
     button.disabled = true;
-    button.textContent = "Получаю изменения…";
+    button.textContent = uiLabel("Получаю изменения…");
     try { await loadChanges(true); }
     catch (e) {
       if (!review) throw e;
-      note("Открыт сохранённый снимок. Обновить его не удалось. " + e.message);
+      note(() => uiLabel("Открыт сохранённый снимок. Обновить его не удалось. ") + appMessage(e.message));
     } finally {
       button.disabled = false;
-      button.textContent = "Проверить изменения";
+      button.textContent = uiLabel("Проверить изменения");
     }
   }
   setTab("review");
@@ -807,7 +875,7 @@ async function loadChanges(fresh) {
     el(
       "div",
       "empty",
-      r.files.length ? "Выбери файл для сравнения." : "Снимок совпадает с исходным проектом.",
+      r.files.length ? uiLabel("Выбери файл для сравнения.") : uiLabel("Снимок совпадает с исходным проектом."),
     ),
   );
   if (tab === "review" && r.files.length) await showFile(focusFile || r.files[0].path);
@@ -818,14 +886,14 @@ function drawFiles() {
   const list = $("#changedFiles");
   list.replaceChildren();
   const files = review?.files || [];
-  $("#reviewCount").textContent = review ? files.length + " изменённых файлов" : "";
+  $("#reviewCount").textContent = review ? files.length + uiLabel(" изменённых файлов") : "";
   let q = $("#filter").value.toLowerCase();
   for (const group of ["Код", "Тесты", "Сгенерированные"]) {
     const fs = files.filter((f) => f.group === group && f.path.toLowerCase().includes(q));
     if (!fs.length) continue;
     const section = el("details");
     section.open = group !== "Сгенерированные" || !!q;
-    section.append(el("summary", "group", group + " · " + fs.length));
+    section.append(el("summary", "group", uiLabel(group) + " · " + fs.length));
     for (const f of fs) {
       const row = el("div", "file" + (focusFile === f.path ? " sel" : "")),
         ck = el("input");
@@ -833,8 +901,8 @@ function drawFiles() {
       ck.checked = selection.has(f.path);
       ck.indeterminate = Array.isArray(selection.get(f.path));
       ck.disabled = f.status !== "available";
-      ck.title = "Принять весь файл";
-      ck.setAttribute("aria-label", "Принять весь файл " + f.path);
+      ck.title = uiLabel("Принять весь файл");
+      ck.setAttribute("aria-label", uiLabel("Принять весь файл ") + f.path);
       ck.onchange = () => {
         if (ck.checked) selection.set(f.path, null);
         else selection.delete(f.path);
@@ -865,7 +933,7 @@ function drawFiles() {
   $("#apply").disabled = !applying;
   $("#apply").className = applying ? "primary" : "outline";
   $("#capture").className = applying ? "outline" : "primary";
-  $("#apply").textContent = applying ? "Применить на Mac · " + selection.size : "Применить на Mac";
+  $("#apply").textContent = applying ? uiLabel("Применить на Mac · ") + selection.size : uiLabel("Применить на Mac");
 }
 async function showFile(n) {
   const sid = id, revision = review?.rev;
@@ -873,6 +941,11 @@ async function showFile(n) {
   drawFiles();
   const d = await call("detail", { id: sid, path: n });
   if (id !== sid || focusFile !== n || review?.rev !== revision) return;
+  currentDetail = { sid, revision, path: n, data: d };
+  renderDetail(n, d);
+}
+let currentDetail = null;
+function renderDetail(n, d) {
   const pane = $("#diffpane"),
     f = review.files.find((f) => f.path === n);
   pane.replaceChildren(el("div", "diffhead", n));
@@ -882,22 +955,22 @@ async function showFile(n) {
         "div",
         "scrollnote conflict",
         review.rootAvailable === false
-          ? "Исходная папка на Mac недоступна. Сравнение сохранено."
-          : "Конфликт. Файл на Mac изменён после создания или принятия снимка. Автоприменение заблокировано.",
+          ? uiLabel("Исходная папка на Mac недоступна. Сравнение сохранено.")
+          : uiLabel("Конфликт. Файл на Mac изменён после создания или принятия снимка. Автоприменение заблокировано."),
       ),
     );
-  if (f.status === "done") pane.append(el("div", "scrollnote", "Эти изменения уже есть на Mac."));
-  if (d.modeChanged) pane.append(el("div", "scrollnote", "Изменился признак исполняемого файла."));
+  if (f.status === "done") pane.append(el("div", "scrollnote", uiLabel("Эти изменения уже есть на Mac.")));
+  if (d.modeChanged) pane.append(el("div", "scrollnote", uiLabel("Изменился признак исполняемого файла.")));
   if (d.binary) {
-    pane.append(el("div", "scrollnote", "Двоичный или крупный файл. Приёмка возможна целиком."));
+    pane.append(el("div", "scrollnote", uiLabel("Двоичный или крупный файл. Приёмка возможна целиком.")));
     for (const [label, v] of [
-      ["Было", d.before],
-      ["Стало", d.after],
+      [uiLabel("Было"), d.before],
+      [uiLabel("Стало"), d.after],
     ])
       if (v) pane.append(el("div", "scrollnote", label + " · " + fmt(v[2]) + " · SHA-256 " + v[0]));
     return;
   }
-  if (!d.hunks.length) pane.append(el("div", "scrollnote", "Изменились свойства или наличие пустого файла."));
+  if (!d.hunks.length) pane.append(el("div", "scrollnote", uiLabel("Изменились свойства или наличие пустого файла.")));
   const fragments = document.createDocumentFragment();
   d.hunks.forEach((h, idx) => {
     const section = el("details", "hunkgroup"),
@@ -906,7 +979,7 @@ async function showFile(n) {
     if (d.partial && f.status === "available") {
       const ck = el("input");
       ck.type = "checkbox";
-      ck.setAttribute("aria-label", "Принять фрагмент " + (idx + 1));
+      ck.setAttribute("aria-label", uiLabel("Принять фрагмент ") + (idx + 1));
       ck.checked = selection.has(n) && (selection.get(n) === null || selection.get(n).includes(idx));
       ck.onclick = (e) => e.stopPropagation();
       ck.onchange = () => {
@@ -921,7 +994,7 @@ async function showFile(n) {
     const plus = h.lines.filter((l) => l[0] === "+").length,
       minus = h.lines.filter((l) => l[0] === "-").length;
     head.append(
-      el("strong", "", h.at + " · фрагмент " + (idx + 1)),
+      el("strong", "", h.at + uiLabel(" · фрагмент ") + (idx + 1)),
       el("span", "", "+" + plus + "  −" + minus),
     );
     section.append(head);
@@ -956,13 +1029,13 @@ async function showFile(n) {
           let shown = start + 36;
           const tail = end - 3;
           body.append(chunk(start, shown));
-          const more = el("button", "more", "Показать ещё строки · " + (tail - shown));
+          const more = el("button", "more", uiLabel("Показать ещё строки · ") + (tail - shown));
           more.onclick = () => {
             const next = Math.min(shown + 250, tail);
             more.before(chunk(shown, next));
             shown = next;
             if (shown === tail) more.remove();
-            else more.textContent = "Показать ещё строки · " + (tail - shown);
+            else more.textContent = uiLabel("Показать ещё строки · ") + (tail - shown);
           };
           body.append(more, chunk(tail, end));
         }
@@ -989,17 +1062,59 @@ function renderGrant() {
   const g = task?.grant,
     active = g && g.end > Date.now() / 1000;
   $("#grantState").textContent = active
-    ? g.service + " · до " + timeLabel(g.end) + " · " + g.calls + "/10 запросов · " + g.lines + "/300 строк"
-    : "Доступ закрыт";
+    ? g.service + uiLabel(" · до ") + timeLabel(g.end) + " · " + g.calls + uiLabel("/10 запросов · ") + g.lines + uiLabel("/300 строк")
+    : uiLabel("Доступ закрыт");
   $("#revoke").disabled = !active;
+  const request = task?.logRequest, panel = $("#logApproval");
+  const tool = $("#logTool"), context = id + "/" + (g?.id || "");
+  if (tool.dataset.context !== context) {
+    tool.value = g?.tool || "loki_tail_logs";
+    tool.dataset.context = context;
+  }
+  panel.hidden = !request;
+  if (request) {
+    $("#logApprovalTitle").textContent = uiLabel("Агент запрашивает логи") + " · " + request.service;
+    $("#logApprovalDetails").textContent = uiLabel("За последние {minutes} мин · до {lines} строк. Логи получит агент на VPS.")
+      .replace("{minutes}", request.minutes).replace("{lines}", request.lines);
+    if (panel.dataset.request !== request.id) $("#logApprovalTool").value = tool.value;
+  }
+  panel.dataset.request = request?.id || "";
   const box = $("#audit");
   box.replaceChildren();
-  for (const e of task?.audit || []) box.append(el("div", "", timeLabel(e.ts) + " · " + e.note));
-  if (!box.childNodes.length) box.append(el("div", "empty", "Запросов ещё не было."));
+  const requests = new Map((history.get(id) || []).filter(e => e.kind === "log_request").map(e => [e.body.id, e.body.service]));
+  const offered = new Set();
+  for (const e of task?.audit || []) {
+    const service = requests.get(e.id);
+    const denied = e.note === "Другой сервис не разрешён" || e.note.startsWith("Разрешение отсутствует или истекло")
+      || e.note.startsWith("Запрос устарел");
+    const named = typeof service === "string" && /^[A-Za-z0-9][A-Za-z0-9_.-]{0,79}$/.test(service);
+    const line = el("div", "", timeLabel(e.ts) + " · " + (named && (denied || e.state === "waiting") ? service + " · " : "") + appMessage(e.note));
+    if (task.status === "open" && e.state === "sent" && denied && named && !offered.has(service) && !(active && g.service === service)) {
+      const b = el("button", "link", uiLabel("Разрешить {service}…").replace("{service}", service));
+      b.title = uiLabel("Разрешить следующие запросы к этому сервису");
+      b.onclick = action(() => grantLogs(service, $("#logTool").value));
+      line.append(b);
+      offered.add(service);
+    }
+    box.append(line);
+  }
+  if (!box.childNodes.length) box.append(el("div", "empty", uiLabel("Запросов ещё не было.")));
 }
-$("#grant").onclick = action(async () => {
-  await call("grant", { id, service: $("#logService").value, tool: $("#logTool").value });
-  update(await call("view", { id, after: lastSeq(id) }));
+async function grantLogs(service, tool, request) {
+  const sid = id;
+  await call("grant", { id: sid, service, tool, ...(request ? { request } : {}) });
+  update(await call("view", { id: sid, after: lastSeq(sid) }));
+}
+$("#grant").onclick = action(() => grantLogs($("#logService").value, $("#logTool").value));
+$("#approveLog").onclick = action(() => {
+  const request = task?.logRequest;
+  if (request) return grantLogs(request.service, $("#logApprovalTool").value, request.id);
+});
+$("#declineLog").onclick = action(async () => {
+  const sid = id, request = task?.logRequest;
+  if (!request) return;
+  await call("decline-log", { id: sid, request: request.id });
+  update(await call("view", { id: sid, after: lastSeq(sid) }));
 });
 $("#revoke").onclick = action(async () => {
   await call("revoke", { id });
@@ -1015,7 +1130,7 @@ $("#checkMcp").onclick = action(async () => {
       return o;
     }),
   );
-  note("MCP на Mac доступен · " + r.available.join(", "));
+  note(() => uiLabel("MCP на Mac доступен · ") + r.available.join(", "));
 });
 function lastSeq(sid) {
   const ar = history.get(sid) || [];
@@ -1036,7 +1151,7 @@ async function tick() {
           if (id === j.id) note(e.message);
         } else {
           conn(false);
-          break;
+          continue;
         }
       }
     }
@@ -1044,9 +1159,47 @@ async function tick() {
     isTick = false;
   }
 }
+function renderInterfaceLanguage() {
+  sidebarFingerprint = chatFingerprint = "";
+  delete $("#model").dataset.key;
+  if (network !== null) conn(network);
+  else {
+    $("#conn").textContent = serverName || uiLabel("VPS не подключён");
+    $("#connectionText").textContent = uiLabel(serverName ? "Подключение по ключу" : "Открой мастер настройки");
+  }
+  $("#homeNew").textContent = uiLabel(serverName ? "Выбрать папку…" : "Подключить VPS…");
+  if (task) update(task);
+  else { renderQuota(); drawSide(); }
+  drawFiles();
+  renderChatFiles();
+  if (currentDetail && currentDetail.sid === id && currentDetail.revision === review?.rev && currentDetail.path === focusFile)
+    renderDetail(focusFile, currentDetail.data);
+  else $("#diffpane").replaceChildren(el("div", "empty",
+    uiLabel(review && !review.files.length ? "Снимок совпадает с исходным проектом." : "Выбери файл для сравнения.")));
+  if (picking) {
+    $("#pickPath").textContent = picking.path + uiLabel(" · отметь файлы для рабочей копии");
+    drawPick();
+  }
+  showClipboardSettings();
+  note(currentNotice);
+}
 async function init() {
   enableLegacyDialogs();
+  $("#interfaceLanguage").onchange = async (e) => {
+    const select = e.target, language = select.value;
+    select.disabled = true;
+    try {
+      await call("set-language", { language });
+      applyInterfaceLanguage(language);
+      window.dispatchEvent(new Event("vpsdesk-languagechange"));
+    } catch (error) {
+      select.value = window.vpsDeskLanguage;
+      note(error.message);
+    } finally { select.disabled = false; }
+  };
+  window.addEventListener("vpsdesk-languagechange", renderInterfaceLanguage);
   bindSetup();
+  bindChatMcp();
   bindDownloads();
   const lastChat = await refresh();
   $("#home").hidden = false;
@@ -1066,9 +1219,14 @@ async function init() {
   setInterval(() => {
     if (!actionBusy) quotas();
   }, 300000);
-  setInterval(() => {
-    if (!actionBusy) tick();
-  }, 3500);
+  async function pollChats() {
+    try { if (!actionBusy) await tick(); }
+    finally {
+      const activeMcp = task?.mcp?.grants?.length && ["running", "queued"].includes(task.phase);
+      setTimeout(pollChats, activeMcp ? 850 : 3500);
+    }
+  }
+  setTimeout(pollChats, 3500);
 }
 init()
   .then(() => {

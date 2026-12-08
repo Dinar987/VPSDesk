@@ -209,7 +209,8 @@ def status(data):
     return dict(s, steps=STEPS)
 
 
-def begin(data, token):
+def begin(data, token, language="ru"):
+    language = language if language in ("en", "ru", "zh-Hans") else "en"
     challenge = CHALLENGES.pop(token, None)
     if not challenge or challenge[0] < time.monotonic():
         raise ValueError("Проверка адреса устарела. Нажми «Проверить SSH» ещё раз.")
@@ -225,9 +226,9 @@ def begin(data, token):
     if kh.read_text() != line:
         raise ValueError("Отпечаток SSH изменился.")
     token = secrets.token_hex(16)
-    save(data / "setup-request.json", {"nonce": token, "profile": p})
+    save(data / "setup-request.json", {"nonce": token, "profile": p, "language": language})
     save(data / "setup-state.json", {"state": "queued", "step": 0, "host": p["host"], "time": time.time()})
-    launcher = data / "Настроить VPS.command"
+    launcher = data / {"ru": "Настроить VPS.command", "en": "Set up VPS.command", "zh-Hans": "设置 VPS.command"}[language]
     argv = [sys.executable, "-E", "-s", "-B", str(APP / "provision.py"), str(data), token]
     launcher.write_text("#!/bin/sh\nexec " + shlex.join(argv) + "\n")
     launcher.chmod(0o700)
@@ -243,10 +244,25 @@ def profile(data):
     return read(data / "connection.json")
 
 
+def terminal_text(message, language, value=None):
+    if language != "ru":
+        catalog = read(APP / "system-messages.json", {})
+        labels = catalog.get(message)
+        if labels:
+            message = labels[1 if language == "zh-Hans" else 0]
+    return message if value is None else message.replace("{value}", value)
+
+
 def run_setup(data, nonce):
     req = read(data / "setup-request.json", {})
+    language = req.get("language", "ru")
+    if language not in ("ru", "en", "zh-Hans"):
+        language = "en"
+    def tr(message, value=None):
+        return terminal_text(message, language, value)
+
     if not nonce or not secrets.compare_digest(req.get("nonce", ""), nonce):
-        raise ValueError("Эта попытка устарела. Открой мастер заново.")
+        raise ValueError(tr("Эта попытка устарела. Открой мастер заново."))
     p = req["profile"]
     step = 0
 
@@ -260,7 +276,7 @@ def run_setup(data, nonce):
         nonlocal step
         step = n
         report("running")
-        print("\n• " + STEPS[n], flush=True)
+        print("\n• " + tr(STEPS[n]), flush=True)
 
     def ssh(user, command, *, interactive=False, initial=False, check=False, timeout=None, **kw):
         return subprocess.run(
@@ -273,7 +289,7 @@ def run_setup(data, nonce):
     def admin(op, interactive=False):
         ssh(
             ADMIN,
-            "sudo -n /usr/bin/python3 -I /usr/local/lib/vpsdesk/setup.py " + op,
+            "sudo -n /usr/bin/python3 -I /usr/local/lib/vpsdesk/setup.py " + shlex.join(["--language", language, op]),
             interactive=interactive,
             check=True,
             timeout=3600 if op in ("packages", "agents") else (1800 if interactive else 150),
@@ -285,7 +301,7 @@ def run_setup(data, nonce):
         path.parent.mkdir(mode=0o700, exist_ok=True)
         if not path.exists():
             print(
-                "Введи парольную фразу для нового ключа. macOS может сохранить её в Связке ключей.",
+                tr("Введи парольную фразу для нового ключа. macOS может сохранить её в Связке ключей."),
                 flush=True,
             )
             subprocess.run(
@@ -315,12 +331,12 @@ def run_setup(data, nonce):
         encoded = base64.b64encode(zlib.compress(src, 9)).decode()
         runner = (
             "import base64,zlib,sys;src=zlib.decompress(base64.b64decode(sys.argv[1]));"
-            "sys.argv=['setup.py','bootstrap',sys.argv[2],sys.argv[3],base64.b64encode(src).decode()];"
+            "sys.argv=['setup.py','--language',sys.argv[3],'bootstrap',sys.argv[2],sys.argv[4],base64.b64encode(src).decode()];"
             "exec(compile(src,'setup.py','exec'))"
         )
         command = (
             "set -- $SSH_CONNECTION; exec "
-            + shlex.join(["sudo", "/usr/bin/python3", "-I", "-c", runner, encoded, pub])
+            + shlex.join(["sudo", "/usr/bin/python3", "-I", "-c", runner, encoded, pub, language])
             + ' "$4"'
         )
         ssh(ADMIN if managed else p["login"], command, interactive=True, initial=not managed, check=True)
@@ -353,7 +369,7 @@ def run_setup(data, nonce):
             + str(path)
             + ". Вход в аккаунты доступен в блоке «Лимиты агентов».",
         )
-        print("\nГотово. Вернись в VPS Desk.", flush=True)
+        print("\n" + tr("Готово. Вернись в VPS Desk."), flush=True)
     except (OSError, ValueError, subprocess.SubprocessError, KeyboardInterrupt) as e:
         msg = (
             str(e)
@@ -361,7 +377,10 @@ def run_setup(data, nonce):
             else "Подробности выше в Terminal. После устранения причины повтори мастер."
         )
         report("error", msg)
-        print("\nНастройка прервана на шаге «" + STEPS[step] + "». " + msg, file=sys.stderr)
+        detail = tr(msg)
+        if msg.startswith("Нет открытой части ключа: "):
+            detail = tr("Нет открытой части ключа: {value}", msg.removeprefix("Нет открытой части ключа: "))
+        print("\n" + tr("Настройка прервана на шаге «{value}».", tr(STEPS[step])) + " " + detail, file=sys.stderr)
         return 1
     return 0
 
@@ -516,5 +535,6 @@ if __name__ == "__main__":
         try:
             fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError:
-            raise SystemExit("Мастер уже работает.")
+            language = read(data / "setup-request.json", {}).get("language", "ru")
+            raise SystemExit(terminal_text("Мастер уже работает.", language))
         sys.exit(run_setup(data, sys.argv[2]))

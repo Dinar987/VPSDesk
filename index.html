@@ -5,7 +5,7 @@
     <meta name="viewport" content="width=device-width,initial-scale=1" />
     <meta
       http-equiv="Content-Security-Policy"
-      content="default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'"
+      content="default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; frame-src 'self'; connect-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'"
     />
     <title>VPS Desk</title>
     <link rel="stylesheet" href="style.css" />
@@ -64,10 +64,12 @@
         <section id="workspace" hidden>
           <div class="tabs">
             <button class="tab on" data-tab="chat" aria-controls="chat" aria-pressed="true">Чат</button>
+            <button class="tab" data-tab="terminal" aria-controls="terminal" aria-pressed="false">Терминал</button>
             <button class="tab" data-tab="review" aria-controls="review" aria-pressed="false">Изменения <span id="changeBadge" hidden></span></button>
             <button class="tab" data-tab="logs" aria-controls="logs" aria-pressed="false">Логи</button>
             <div class="sessionTools">
               <span id="phase" class="state"></span>
+              <button id="mcpOpen" class="link" aria-haspopup="dialog" hidden>MCP</button>
               <button id="quotaBtn" class="link" aria-controls="chatQuota" aria-expanded="false">Лимиты</button>
               <details id="sessionActions">
                 <summary title="Действия с сеансом" aria-label="Действия с сеансом"><img class="icon" src="icons/ellipsis.png" alt="" /></summary>
@@ -94,6 +96,24 @@
               </div>
             </div>
             <div id="permissions" hidden></div>
+            <section id="mcpAsk" hidden>
+              <strong id="mcpAskTitle"></strong><pre id="mcpAskArgs"></pre>
+              <button id="mcpYes" class="primary">Разрешить вызов…</button>
+              <button id="mcpNo" class="outline">Отклонить</button>
+            </section>
+            <section id="logApproval" aria-label="Запрос доступа к логам" hidden>
+              <strong id="logApprovalTitle"></strong>
+              <p id="logApprovalDetails"></p>
+              <div class="actions">
+                <select id="logApprovalTool" aria-label="Источник логов для запроса">
+                  <option value="loki_tail_logs">История Loki</option>
+                  <option value="tail_logs">Журнал контейнера</option>
+                </select>
+                <button id="approveLog" class="primary">Разрешить на час…</button>
+                <button id="declineLog" class="outline">Отклонить</button>
+              </div>
+            </section>
+            <div id="returnToChat" hidden><button class="outline" id="endCLI">Закрыть CLI и писать в чате</button></div>
             <div class="composer">
               <textarea id="prompt" rows="1" placeholder="Сообщение агенту…" aria-label="Сообщение агенту" title="Отправить — ⌘ Enter"></textarea>
               <select id="agent" aria-label="Агент" title="У каждого агента своя история разговора">
@@ -105,6 +125,15 @@
               <button id="stop" class="outline" hidden>Остановить</button>
               <button id="send" class="primary" aria-label="Отправить сообщение" title="Отправить (⌘ Enter)"><img class="icon" src="icons/paperplane.png" alt="" /><span id="sendLabel" hidden>Повторить отправку</span></button>
             </div>
+          </div>
+          <div id="terminal" class="panel" hidden>
+            <div class="terminalBar">
+              <select id="terminalAgent" aria-label="Агент"><option value="claude">Claude Code</option><option value="agy">Antigravity</option></select>
+              <select id="terminalPalette" aria-label="Фон терминала" title="Фон терминала"><option value="auto">Системный фон</option><option value="dark">Тёмный фон</option><option value="light">Светлый фон</option></select>
+              <button id="terminalStart" class="primary" disabled>Открыть терминал</button>
+              <span id="terminalStatus" role="status"></span>
+            </div>
+            <iframe id="terminalScreen" title="Терминал" src="terminal-screen.html"></iframe>
           </div>
           <div id="review" class="panel" hidden>
             <div class="toolbar">
@@ -154,6 +183,28 @@
         </section>
       </main>
     </div>
+    <dialog id="mcpDialog" aria-labelledby="mcpTitle">
+      <div class="dialogtitle"><h2 id="mcpTitle">Инструменты MCP</h2><button id="mcpClose" class="x" aria-label="Закрыть">×</button></div>
+      <p>Подключения с этого Mac. Права действуют в выбранном чате.</p>
+      <div id="mcpGrants"></div>
+      <label for="mcpSource">Сервер MCP</label>
+      <div class="actions"><select id="mcpSource"></select><button id="mcpLoad" class="outline">Показать инструменты</button></div>
+      <button id="mcpImport" class="link">Добавить конфигурацию…</button>
+      <div id="mcpFields" hidden><div class="actions"><button id="mcpAskAll" class="link">Спрашивать для всех</button><button id="mcpAutoAll" class="link">Разрешить диагностику</button></div>
+      <div id="mcpTools"></div><button id="mcpSave" class="primary">Сохранить права чата…</button></div>
+      <div id="mcpFeedback" role="status"></div>
+    </dialog>
+    <dialog id="sensitiveReview" aria-labelledby="sensitiveTitle">
+      <h2 id="sensitiveTitle" data-en="Review files before copying" data-zh="复制前检查文件">Проверь файлы перед копированием</h2>
+      <p id="sensitiveHost"></p>
+      <p data-en="These files contain text resembling a private key or token. Select only the files you agree to copy. Their contents will be available to the agent on the VPS and may be sent to its provider. Your choice applies to this chat, including changes returned to your Mac." data-zh="这些文件含有类似私钥或令牌的文本。请仅勾选你同意复制的文件。VPS 上的智能体可以读取其内容，也可能将其发送给服务提供商。此选择仅对当前聊天生效，包括传回 Mac 的更改。">В этих файлах есть текст, похожий на закрытый ключ или токен. Отметь только те файлы, которые согласен скопировать. Их содержимое будет доступно агенту на VPS и может попасть к его провайдеру. Выбор действует для этого чата, включая возврат изменений на Mac.</p>
+      <div id="sensitiveFiles"></div>
+      <p id="sensitiveCount" aria-live="polite"></p>
+      <div class="actions">
+        <button id="sensitiveCancel" class="outline" data-en="Cancel" data-zh="取消">Отмена</button>
+        <button id="sensitiveCopy" class="primary" data-en="Copy selected files" data-zh="复制所选文件">Скопировать выбранные файлы</button>
+      </div>
+    </dialog>
     <dialog id="picker" aria-labelledby="pickTitle">
       <div class="dialogtitle">
         <div>
@@ -187,6 +238,13 @@
     </dialog>
     <dialog id="setup" aria-labelledby="setupTitle">
       <div class="dialogtitle"><h2 id="setupTitle">Настроить VPS</h2><button id="setupClose" class="x" aria-label="Закрыть">×</button></div>
+      <label class="languageSetting"><span>Язык</span>
+        <select id="interfaceLanguage">
+          <option value="ru" lang="ru">Русский</option>
+          <option value="en" lang="en">English</option>
+          <option value="zh-Hans" lang="zh-Hans">简体中文</option>
+        </select>
+      </label>
       <section id="clipboardSettings" hidden>
         <h3 id="clipboardServer"></h3>
         <button id="clipboardEnable" class="outline">Включить ⌘C и ⌘V</button>
@@ -209,8 +267,12 @@
       <button id="setupInstall" class="primary" disabled>Настроить сервер</button>
       <div id="setupFeedback" role="status" aria-live="polite"></div><ol id="setupSteps"></ol>
     </dialog>
+    <script src="system-messages.js"></script>
+    <script src="web-i18n.js"></script>
     <script src="setup-ui.js"></script>
     <script src="downloads-ui.js"></script>
+    <script src="terminal-ui.js"></script>
+    <script src="mcp-ui.js"></script>
     <script src="ui.js"></script>
   </body>
 </html>

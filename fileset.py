@@ -230,33 +230,50 @@ def signature(data, ex):
     return [hashlib.sha256(data).hexdigest(), bool(ex), len(data)]
 
 
-def pack(root, names, out):
+class FileReviewRequired(ValueError):
+    def __init__(self, flagged):
+        self.flagged = flagged
+        super().__init__("Обнаружен формат закрытого ключа или токена: " + next(iter(flagged)))
+
+
+REVIEW_MARK = b"vpsdesk-reviewed-sha256:"
+
+
+def pack(root, names, out, *, approvals=None, returning=()):
     if len(names) > MAX_COUNT:
         raise ValueError("Слишком много файлов")
     collisions(names)
     total = 0
     manifest = {}
+    flagged = {}
+    approvals = approvals or {}
     with zipfile.ZipFile(out, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=2) as z:
         for n in sorted(names):
             v = read_file(root, n)
             if v is None:
                 raise ValueError("Файл удалён во время создания снимка: " + n)
             b, ex = v
-            if SECRET.search(b):
-                raise ValueError("Обнаружен формат закрытого ключа или токена. Исключи файл: " + n)
             total += len(b)
             if total > MAX_TOTAL:
                 raise ValueError("Снимок превышает 240 МиБ. Выбери меньше файлов.")
             info = zipfile.ZipInfo(n)
+            sig = signature(b, ex)
+            if SECRET.search(b) and n not in returning:
+                if approvals.get(n) != sig[0]:
+                    flagged[n] = sig[0]
+                    continue
+                info.comment = REVIEW_MARK + sig[0].encode("ascii")
             info.create_system = 3
             info.external_attr = (0o100755 if ex else 0o100644) << 16
             info.compress_type = zipfile.ZIP_DEFLATED
             z.writestr(info, b)
-            manifest[n] = signature(b, ex)
+            manifest[n] = sig
+    if flagged:
+        raise FileReviewRequired(flagged)
     return manifest
 
 
-def inspect_archive(archive, extract=None):
+def inspect_archive(archive, extract=None, *, initial_reviews=None, returning=()):
     if Path(archive).stat().st_size > MAX_WIRE:
         raise ValueError("Слишком большой архив")
     manifest = {}
@@ -280,9 +297,12 @@ def inspect_archive(archive, extract=None):
                 raise ValueError("Снимок содержит недопустимую запись")
             b = z.read(i)
             ex = bool(mode & 0o111)
-            if SECRET.search(b):
-                raise ValueError("В снимке обнаружен формат секрета: " + n)
             manifest[n] = signature(b, ex)
+            if SECRET.search(b) and n not in returning:
+                # Only the initial archive sent by the Mac can register a decision.
+                if initial_reviews is None or i.comment != REVIEW_MARK + manifest[n][0].encode("ascii"):
+                    raise ValueError("В снимке обнаружен формат секрета: " + n)
+                initial_reviews.add(n)
             if extract:
                 p = anchored(extract, n)
                 p.parent.mkdir(parents=True, exist_ok=True)

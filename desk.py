@@ -17,9 +17,13 @@ import uuid
 import zipfile
 from pathlib import Path
 import broker
+import chat_mcp
+import mcp_client
+import deploy
 import downloads
 import provision
 from fileset import (
+    FileReviewRequired,
     GEN,
     MAX_WIRE,
     anchored,
@@ -85,7 +89,11 @@ CREATE TABLE IF NOT EXISTS log_calls(sid TEXT,id TEXT,state TEXT,ts INT,note TEX
 CREATE TABLE IF NOT EXISTS accepted(sid TEXT,path TEXT,sig TEXT,rev TEXT,parts TEXT,PRIMARY KEY(sid,path));
 CREATE TABLE IF NOT EXISTS outbox(sid TEXT,id TEXT,payload TEXT,PRIMARY KEY(sid,id));""")
 PICK = {}
+FILE_REVIEWS = {}
+READY_RELEASES = set()
+TERMINAL_INSTANCES = {}
 PENDING = {}
+MCP = chat_mcp.ChatMCP(DB, DATA)
 BROWSER_FILES = downloads.Downloads()
 
 
@@ -120,22 +128,7 @@ def session(i):
     return s
 
 
-def remote(op, s=None, data=None, upload=None, download=None):
-    if op not in {
-        "create",
-        "export",
-        "poll",
-        "send",
-        "send-model",
-        "models",
-        "reply",
-        "close",
-        "cancel",
-        "health",
-        "limits",
-        "desktop",
-    }:
-        raise ValueError("Invalid operation")
+def remote_target(s):
     script = s["release"] if s else REMOTE
     if not re.fullmatch(r"\.local/share/vps-desk/[a-zA-Z0-9._-]+/remote\.py", script):
         raise ValueError("Invalid release path")
@@ -151,6 +144,41 @@ def remote(op, s=None, data=None, upload=None, download=None):
     if profile:
         control = CONTROL / ("m-" + provision.server_id(profile))
         ssh = provision.connection(DATA, profile, provision.RUN, control=control)
+    return ssh, script, ident
+
+
+def remote(op, s=None, data=None, upload=None, download=None):
+    if op not in {
+        "create",
+        "export",
+        "poll",
+        "send",
+        "send-model",
+        "end-cli",
+        "models",
+        "mcp-upgrade", "mcp-reply", "send-mcp",
+        "reply",
+        "close",
+        "cancel",
+        "health",
+        "limits",
+        "desktop",
+    }:
+        raise ValueError("Invalid operation")
+    ssh, script, ident = remote_target(s)
+    if op == "mcp-upgrade":
+        script = REMOTE
+    if script == REMOTE and tuple(ssh) not in READY_RELEASES:
+        # stdin carries queued requests from the Mac app. The SSH probe must never read them.
+        probe = subprocess.run(ssh + ["test", "-f", script], stdin=subprocess.DEVNULL, capture_output=True, timeout=15)
+        if probe.returncode == 1:
+            try:
+                deploy.send(ssh, update_only=True)
+            except subprocess.SubprocessError:
+                raise ValueError("Не удалось обновить компоненты VPS Desk на сервере. Проверь подключение и повтори попытку.") from None
+        elif probe.returncode:
+            raise ValueError("SSH недоступен. Проверь подключение к VPS.")
+        READY_RELEASES.add(tuple(ssh))
     args = ssh + ["/usr/bin/python3", "-E", "-s", script, op] + ([ident] if ident else [])
     timeout = 110 if upload or download else (27 if op in ("limits", "models") else 14)
     with tempfile.TemporaryFile() as err:
@@ -291,7 +319,39 @@ def create(token, names):
     if not names or len(set(names)) != len(names) or not set(names) <= allowed:
         raise ValueError("Некорректный выбор файлов")
     result = create_session(root, names, provision.profile(DATA))
-    del PICK[token]
+    if "fileReview" in result:
+        FILE_REVIEWS[result["fileReview"]["token"]]["picker"] = token
+    else:
+        del PICK[token]
+    return result
+
+
+def confirm_files(token, include):
+    review = FILE_REVIEWS.pop(token, None)
+    if not review or time.monotonic() > review["until"]:
+        raise ValueError("Выбор файлов устарел. Открой проект ещё раз.")
+    if include is None:
+        return {}
+    if not isinstance(include, list) or not all(isinstance(n, str) for n in include):
+        raise ValueError("Некорректный выбор файлов")
+    selected = set(include)
+    flagged = review["flagged"]
+    if not selected <= flagged.keys():
+        raise ValueError("Некорректный выбор файлов")
+    names = [n for n in review["names"] if n not in flagged or n in selected]
+    if not names:
+        raise ValueError("На Mac не осталось выбранных файлов.")
+    st = review["root"].stat()
+    if (st.st_dev, st.st_ino) != review["identity"]:
+        raise ValueError("Исходную папку заменили или переместили")
+    approvals = dict(review["approvals"])
+    approvals.update({n: flagged[n] for n in selected})
+    result = create_session(review["root"], names, review["profile"], review["agent"], approvals)
+    if "picker" in review:
+        if "fileReview" in result:
+            FILE_REVIEWS[result["fileReview"]["token"]]["picker"] = review["picker"]
+        else:
+            PICK.pop(review["picker"], None)
     return result
 
 
@@ -304,20 +364,32 @@ def new_chat(source):
     return create_session(root, names, provision.read(sf(source) / "server.json"), chat_agent(source))
 
 
-def create_session(root, names, profile, agent=None):
+def create_session(root, names, profile, agent=None, approvals=None):
     ident = uuid.uuid4().hex
     folder = DATA / ident
     folder.mkdir()
     try:
         provision.save(folder / "server.json", profile)
         provision.save(folder / "agent.json", agent or default_agent())
-        base = pack(root, names, folder / "base.zip")
+        base = pack(root, names, folder / "base.zip", approvals=approvals)
+        if approvals:
+            provision.save(folder / "reviewed.json", [n for n in base if approvals.get(n) == base[n][0]])
         (folder / "base.json").write_text(dump(base))
         st = root.stat()
         DB.execute(
             "INSERT INTO sessions(id,root,identity,created,status,release) VALUES(?,?,?,?,?,?)",
             (ident, str(root), dump([st.st_dev, st.st_ino]), int(time.time()), "upload", REMOTE),
         )
+    except FileReviewRequired as exc:
+        shutil.rmtree(folder)
+        token = uuid.uuid4().hex
+        st = root.stat()
+        FILE_REVIEWS.clear()
+        FILE_REVIEWS[token] = {"root": root, "identity": (st.st_dev, st.st_ino), "names": names,
+                               "profile": profile, "agent": agent, "flagged": exc.flagged,
+                               "approvals": approvals or {}, "until": time.monotonic() + 1800}
+        return {"fileReview": {"token": token, "paths": sorted(exc.flagged), "total": len(names),
+                               "host": profile["host"] if profile else HOST}}
     except Exception:
         shutil.rmtree(folder)
         raise
@@ -357,7 +429,7 @@ def snapshot(s, report=True):
         tmp = Path(t.name)
     try:
         remote("export", s, download=tmp)
-        manifest = inspect_archive(tmp)
+        manifest = inspect_archive(tmp, returning=set(provision.read(d / "reviewed.json", [])))
         base = decode((d / "base.json").read_text())
         collisions(set(base) | set(manifest))
         rev = hashlib.sha256(dump(sorted(manifest.items())).encode()).hexdigest()[:24]
@@ -492,13 +564,30 @@ def process_logs(s, q):
         return
     ident = s["id"]
     key_ = (ident, rid)
-    row = DB.execute("SELECT state FROM log_calls WHERE sid=? AND id=?", key_).fetchone()
-    if row and row[0] == "sent":
+    row = DB.execute("SELECT state,note FROM log_calls WHERE sid=? AND id=?", key_).fetchone()
+    state = row[0] if row else None
+    if state == "sent":
         return
+    if state in ("waiting", "declined"):
+        q = decode(row["note"])
     if key_ not in PENDING:
         g = decode(session(ident)["grant"])
         now = int(time.time())
-        reason = broker.allowed(g, q, now) if not row else "Прерванный запрос. Создай новый запрос."
+        reason = broker.allowed(g, q, now)
+        if state is None and q.get("service") and reason in (broker.NO_GRANT, broker.OTHER_SERVICE):
+            request = {k: q[k] for k in ("id", "service", "minutes", "lines", "at")}
+            DB.execute("INSERT INTO log_calls VALUES(?,?,'waiting',?,?)", (*key_, now, dump(request)))
+            return
+        if state == "waiting" and (g or {}).get("request") != rid:
+            reason = broker.request_error(q, now)
+            if not reason:
+                return
+        elif state == "declined":
+            reason = "Чтение логов отклонено"
+        elif state == "reserved":
+            reason = "Прерванный запрос. Создай новый запрос."
+        elif reason == broker.NO_GRANT and not q.get("service"):
+            reason += ". Укажи имя нужного сервиса в read_logs, чтобы запросить доступ в чате."
         result = {"status": "denied", "reason": reason} if reason else None
         DB.execute("BEGIN IMMEDIATE")
         try:
@@ -541,16 +630,41 @@ def process_logs(s, q):
 def pump(s):
     if s["status"] != "open":
         return
+    # A decision and delivery may span several polls, a lost SSH reply, or a Mac restart.
+    for row in DB.execute("SELECT id FROM log_calls WHERE sid=? AND state!='sent' ORDER BY ts,rowid",
+                          (s["id"],)).fetchall():
+        process_logs(s, {"id": row["id"]})
     for cmd in DB.execute("SELECT * FROM outbox WHERE sid=?", (s["id"],)).fetchall():
         payload = decode(cmd["payload"])
-        remote("send-model" if payload.get("model") else "send", s, payload)
+        try:
+            manifest = MCP.bind(s["id"], payload["id"])
+            if manifest:
+                remote("send-mcp", s, dict(payload, mcp=manifest))
+            else:
+                remote("send-model" if payload.get("model") else "send", s, payload)
+        except ValueError as exc:
+            if "Сначала выйди из CLI" not in str(exc):
+                raise
+            # Keep the queued message, and still poll so the user can reattach and exit.
+            break
         DB.execute("DELETE FROM outbox WHERE sid=? AND id=?", (s["id"], cmd["id"]))
     r = remote("poll", s, {"after": s["lastseq"]})
+    if r.get("phase") == "terminal" and r.get("terminalInstance"):
+        TERMINAL_INSTANCES[s["id"]] = r["terminalInstance"]
+    else:
+        TERMINAL_INSTANCES.pop(s["id"], None)
+    MCP.handle(s["id"], r.get("mcpCall") if r.get("phase") == "running" else None,
+               lambda result: remote("mcp-reply", s, result))
     for e in r.get("events", []):
         if not isinstance(e.get("seq"), int) or e["seq"] <= s["lastseq"]:
             continue
         if e["kind"] == "log_request":
             process_logs(s, e["body"])
+        elif e["kind"] == "end":
+            finished = DB.execute("DELETE FROM mcp_turns WHERE sid=? AND turn=?", (s["id"], e["body"].get("turn")))
+            if finished.rowcount:
+                MCP.abort(s["id"])
+                DB.execute("DELETE FROM mcp_receipts WHERE sid=?", (s["id"],))
         DB.execute(
             "INSERT OR IGNORE INTO events VALUES(?,?,?,?,?)",
             (s["id"], e["seq"], e["kind"], dump(e["body"]), e["ts"]),
@@ -563,17 +677,22 @@ def pump(s):
 
 
 def view(s, after=0):
+    waiting = DB.execute("SELECT note FROM log_calls WHERE sid=? AND state='waiting' ORDER BY ts,rowid LIMIT 1",
+                         (s["id"],)).fetchone()
     return {
         "id": s["id"],
         "name": Path(s["root"]).name,
         "path": s["root"],
         "status": s["status"],
         "phase": s["phase"],
+        "terminalInstance": TERMINAL_INSTANCES.get(s["id"]),
         "grant": decode(s["grant"]),
+        "mcp": MCP.view(s["id"]),
         "outbox": DB.execute("SELECT count(*) FROM outbox WHERE sid=?", (s["id"],)).fetchone()[0],
         "quota": decode(s["quota"]),
         "review": s["review"],
         "permission": decode(s["permission"]),
+        "logRequest": decode(waiting[0]) if waiting and s["status"] == "open" else None,
         "events": [
             {"seq": e["seq"], "kind": e["kind"], "ts": e["ts"], "body": decode(e["body"])}
             for e in DB.execute(
@@ -583,7 +702,9 @@ def view(s, after=0):
         "audit": [
             dict(e)
             for e in DB.execute(
-                "SELECT ts,note,state FROM log_calls WHERE sid=? ORDER BY ts DESC LIMIT 20", (s["id"],)
+                """SELECT id,ts,CASE state WHEN 'waiting' THEN 'Ждёт разрешения'
+                       WHEN 'declined' THEN 'Чтение логов отклонено' ELSE note END AS note,state
+                   FROM log_calls WHERE sid=? ORDER BY ts DESC,rowid DESC LIMIT 20""", (s["id"],)
             )
         ],
     }
@@ -602,7 +723,7 @@ def dispatch(op, p):
     if op == "setup-begin":
         if DB.execute("SELECT 1 FROM sessions WHERE status IN ('upload','open') LIMIT 1").fetchone():
             raise ValueError("Сначала заверши активный проект.")
-        return provision.begin(DATA, p["token"])
+        return provision.begin(DATA, p["token"], p.get("language", "ru"))
     if op == "setup-status":
         return provision.status(DATA)
     if op == "clipboard-shortcuts":
@@ -624,6 +745,8 @@ def dispatch(op, p):
         return preview(p["path"])
     if op == "create":
         return create(p["token"], p["files"])
+    if op == "confirm-files":
+        return confirm_files(p["token"], p["include"])
     if op == "limits":
         live = remote("limits")
         current_profile = provision.profile(DATA)
@@ -641,8 +764,40 @@ def dispatch(op, p):
         return remote("desktop", data={"target": target})
     if op == "mcp":
         return broker.mcp()
+    if op == "mcp-sources":
+        return MCP.options()
+    if op == "mcp-import-file":
+        mcp_client.import_source(DATA, p["path"])
+        return MCP.options()
     s = session(p["id"])
     i = s["id"]
+    if op == "end-cli":
+        if s["status"] != "open" or not re.fullmatch(r"[a-f0-9]{32}", p.get("instance", "")):
+            raise ValueError("Сеанс закрыт")
+        return remote("end-cli", s, {"instance": p["instance"]})
+    if op in ("mcp-tools", "mcp-save", "mcp-remove", "mcp-allow", "mcp-deny"):
+        if s["status"] != "open":
+            raise ValueError("Открой активный сеанс")
+        if op == "mcp-tools":
+            return MCP.discover(i, p["server"])
+        if op == "mcp-save":
+            conn = mcp_client.connections(DATA).get(p["server"])
+            if not conn or conn[0] != p.get("label"):
+                raise ValueError("Список MCP изменился. Открой его заново.")
+            def upgrade():
+                if DB.execute("SELECT 1 FROM outbox WHERE sid=?", (i,)).fetchone():
+                    raise ValueError("Дождись завершения текущего ответа")
+                remote("mcp-upgrade", s)
+                DB.execute("UPDATE sessions SET release=? WHERE id=?", (REMOTE, i))
+            MCP.save(i, p["server"], p["token"], p["modes"], upgrade if s["release"] != REMOTE else None)
+        elif op == "mcp-remove":
+            MCP.remove(i, p["server"])
+        else:
+            q = MCP.waiting.get(i)
+            if (not q or q["id"] != p["request"] or any(q[k] != p.get(k) for k in ("server", "tool", "args"))):
+                raise ValueError("Запрос больше не активен")
+            MCP.handle(i, q, lambda result: remote("mcp-reply", s, result), decision=(op == "mcp-allow"))
+        return MCP.view(i)
     if op == "new-chat":
         return new_chat(s)
     if op == "select-agent":
@@ -676,6 +831,7 @@ def dispatch(op, p):
                     "UPDATE sessions SET status='missing',phase='ready',permission=NULL,grant=NULL WHERE id=?",
                     (i,),
                 )
+                MCP.close(i)
         return view(session(i), p.get("after", 0))
     if op == "retry":
         if s["status"] != "upload":
@@ -717,6 +873,9 @@ def dispatch(op, p):
             raise ValueError("Запрос больше не активен")
         return remote("reply", s, {"id": p["request"], "value": p["allow"]})
     if op == "cancel":
+        MCP.abort(i)
+        DB.execute("DELETE FROM mcp_turns WHERE sid=?", (i,))
+        DB.execute("UPDATE log_calls SET state='declined' WHERE sid=? AND state='waiting'", (i,))
         dropped = DB.execute("DELETE FROM outbox WHERE sid=?", (i,)).rowcount
         try:
             return remote("cancel", s)
@@ -740,6 +899,13 @@ def dispatch(op, p):
             raise ValueError("Некорректный сервис или инструмент")
         # Each explicit grant starts a new, visible budget; no remote operation can renew one.
         now = int(time.time())
+        request = None
+        if "request" in p:
+            row = DB.execute("SELECT note FROM log_calls WHERE sid=? AND id=? AND state='waiting'",
+                             (i, p["request"])).fetchone()
+            request = decode(row[0]) if row else None
+            if not request or request["service"] != name or broker.request_error(request, now):
+                raise ValueError("Запрос больше не активен")
         g = dict(
             id=uuid.uuid4().hex,
             active=True,
@@ -752,9 +918,17 @@ def dispatch(op, p):
             lines=0,
             bytes=0,
         )
+        if request:
+            g["request"] = request["id"]
         DB.execute("UPDATE sessions SET grant=? WHERE id=?", (dump(g), i))
+        if request:
+            process_logs(s, request)
         return g
+    if op == "decline-log":
+        DB.execute("UPDATE log_calls SET state='declined' WHERE sid=? AND id=? AND state='waiting'", (i, p["request"]))
+        return {}
     if op == "revoke":
+        DB.execute("UPDATE log_calls SET state='declined' WHERE sid=? AND state='waiting'", (i,))
         DB.execute("UPDATE sessions SET grant=NULL WHERE id=?", (i,))
         return {}
     if op in ("finish", "discard"):
@@ -769,6 +943,8 @@ def dispatch(op, p):
                 if not str(exc).startswith("Сеанс на VPS отсутствует."):
                     raise
         DB.execute("DELETE FROM outbox WHERE sid=?", (i,))
+        MCP.close(i)
+        DB.execute("UPDATE log_calls SET state='sent', note='Сеанс завершён' WHERE sid=? AND state IN ('waiting','declined')", (i,))
         DB.execute(
             "UPDATE sessions SET status='closed',phase='ready',permission=NULL,grant=NULL WHERE id=?", (i,)
         )
@@ -794,7 +970,31 @@ def main():
         print(dump(reply), flush=True)
 
 
+def terminal_client(ident, agent, width, height):
+    from terminal_session import dimensions
+    import shlex
+
+    cols, rows = int(width), int(height)
+    dimensions(cols, rows)
+    s = session(ident)
+    if s["status"] != "open" or agent not in ("claude", "agy"):
+        raise SystemExit(84)
+    queued = DB.execute("SELECT 1 FROM outbox WHERE sid=?", (ident,)).fetchone()
+    ssh, script, sid = remote_target(s)
+    # Closing a terminal must never terminate a control master owned by this connection.
+    ssh = ["ControlMaster=no" if arg == "ControlMaster=auto" else arg for arg in ssh]
+    runner = str(Path(script).with_name("terminal_session.py"))
+    argv = ["/usr/bin/python3", "-E", "-s", runner, sid, agent, str(cols), str(rows)]
+    if queued:
+        argv.append("--attach-only")
+    # The task stays pinned to its original account, host key and worker release.
+    os.execv(ssh[0], ssh + ["test -f " + shlex.quote(runner) + " || exit 83; exec " + shlex.join(argv)])
+
+
 if __name__ == "__main__":
+    if sys.argv[1:2] == ["--terminal"]:
+        terminal_client(*sys.argv[2:])
+        raise SystemExit(1)
     try:
         main()
     finally:

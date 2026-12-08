@@ -3,31 +3,31 @@
 function bindDownloads() {
   const dialog = $("#downloadsDialog"), rows = $("#downloadRows"), save = $("#downloadsSave");
   const selected = new Set();
-  const date = new Intl.DateTimeFormat("ru", { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" });
+  const date = () => new Intl.DateTimeFormat(window.vpsDeskLanguage, { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" });
   let state = { phase: "idle", catalog: "", saved: {} }, files = [], request = false, timer;
   let lastServer, resumeOnOpen = false;
   const working = () => state.phase === "listing" || state.phase === "saving";
-  const bytes = (n) => n < 1073741824 ? fmt(n) : (n / 1073741824).toFixed(1) + " ГБ";
+  const bytes = (n) => n < 1073741824 ? fmt(n) : (n / 1073741824).toFixed(1) + uiLabel(" ГБ");
 
   function controls() {
     const saved = Object.keys(state.saved).length;
     $("#downloadsRefresh").disabled = request || working();
     save.disabled = request || working() || !selected.size;
-    save.textContent = selected.size ? "Скачать на Mac (" + selected.size + ")" : "Скачать на Mac";
+    save.textContent = selected.size ? uiLabel("Скачать на Mac (") + selected.size + ")" : uiLabel("Скачать на Mac");
     $("#downloadProgress").hidden = state.phase !== "saving";
     if (state.phase === "saving") {
-      $("#downloadCurrent").textContent = [files[state.current]?.name, bytes(state.received) + " из " + bytes(state.total)].filter(Boolean).join(" · ");
+      $("#downloadCurrent").textContent = [files[state.current]?.name, bytes(state.received) + uiLabel(" из ") + bytes(state.total)].filter(Boolean).join(" · ");
       $("#downloadMeter").value = state.total ? state.received / state.total : 0;
     }
     let message = "";
-    if (state.phase === "done") message = "Сохранено на Mac: " + saved + ".";
+    if (state.phase === "done") message = uiLabel("Сохранено на Mac: ") + saved + ".";
     if (state.phase === "error") {
       const current = files[state.current]?.name;
-      message = (current ? current + " — " : "") + state.error + (saved ? " Уже сохранено: " + saved + "." : "");
+      message = (current ? current + " — " : "") + appMessage(state.error) + (saved ? uiLabel(" Уже сохранено: ") + saved + "." : "");
     }
     if (state.phase === "ready" && selected.size) {
       const size = [...selected].reduce((sum, i) => sum + files[i].size, 0);
-      message = "Выбрано: " + selected.size + " · " + bytes(size);
+      message = uiLabel("Выбрано: ") + selected.size + " · " + bytes(size);
     }
     $("#downloadStatus").textContent = message;
   }
@@ -35,9 +35,9 @@ function bindDownloads() {
   function renderRows() {
     const fragment = document.createDocumentFragment();
     if (!files.length) {
-      const empty = state.phase === "listing" || state.phase === "idle" ? "Получаю список с VPS…"
-        : state.phase === "error" ? "Список файлов недоступен."
-        : "Пока нет файлов. Скачай ролик в Firefox на VPS, затем нажми «Обновить».";
+      const empty = state.phase === "listing" || state.phase === "idle" ? uiLabel("Получаю список с VPS…")
+        : state.phase === "error" ? uiLabel("Список файлов недоступен.")
+        : uiLabel("Пока нет файлов. Скачай ролик в Firefox на VPS, затем нажми «Обновить».");
       fragment.append(el("div", "empty", empty));
     }
     files.forEach((file, i) => {
@@ -54,10 +54,10 @@ function bindDownloads() {
       if (saved) row.dataset.saved = "";
       const title = el("span", "", file.name);
       title.dir = "auto";
-      const details = el("small", "", saved ? "Сохранено" : bytes(file.size) + "\n" + date.format(file.modified * 1000));
+      const details = el("small", "", saved ? uiLabel("Сохранено") : bytes(file.size) + "\n" + date().format(file.modified * 1000));
       if (saved) {
         title.textContent = saved;
-        if (saved !== file.name) title.title = "На VPS: " + file.name;
+        if (saved !== file.name) title.title = uiLabel("На VPS: ") + file.name;
       }
       row.append(check, title, details);
       fragment.append(row);
@@ -97,6 +97,7 @@ function bindDownloads() {
     }
   }
 
+  window.addEventListener("vpsdesk-languagechange", () => { renderRows(); controls(); });
   const poll = () => run("downloads-status", { known: state.catalog });
   const refresh = () => run("downloads-list");
   $("#downloads").onclick = async () => {
@@ -115,6 +116,6 @@ function bindDownloads() {
   $("#downloadsRefresh").onclick = refresh;
   save.onclick = () => run("downloads-save", { catalog: state.catalog, indexes: [...selected] });
   $("#downloadsFinder").onclick = () => call("downloads-finder").catch((e) => {
-    $("#downloadStatus").textContent = e.message;
+    $("#downloadStatus").textContent = appMessage(e.message);
   });
 }

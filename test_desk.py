@@ -1,6 +1,7 @@
 """Deterministic tests. Data, agents, MCP replies and transport are isolated fixtures."""
 
 import os
+import io
 import sqlite3
 import tempfile
 import time
@@ -8,6 +9,7 @@ import unittest
 import uuid
 import zipfile
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
 private = tempfile.TemporaryDirectory()
@@ -42,6 +44,7 @@ class LocalTests(unittest.TestCase):
         self.peer = Path(self.temp.name) / "peer"
         self.peer.mkdir()
         self.peers = {}
+        self.reviewed = {}
         (self.root / "main.py").write_text(lines())
         (self.root / "own.txt").write_text("only on this Mac")
         (self.root / ".env").write_text("test-only placeholder")
@@ -52,10 +55,12 @@ class LocalTests(unittest.TestCase):
                 remote_root = self.peer if not self.peers else Path(self.temp.name) / s["id"]
                 remote_root.mkdir(exist_ok=True)
                 self.peers[s["id"]] = remote_root
-                fileset.inspect_archive(upload, remote_root)
+                self.reviewed[s["id"]] = set()
+                fileset.inspect_archive(upload, remote_root, initial_reviews=self.reviewed[s["id"]])
             if op == "export":
                 remote_root = self.peers[s["id"]]
-                fileset.pack(remote_root, [x["path"] for x in fileset.inventory(remote_root)], download)
+                fileset.pack(remote_root, [x["path"] for x in fileset.inventory(remote_root)], download,
+                             returning=self.reviewed[s["id"]])
             if op == "reply":
                 self.sent.append(data)
             if op == "poll":
@@ -67,6 +72,70 @@ class LocalTests(unittest.TestCase):
         self.addCleanup(mock.stop)
         self.preview = desk.preview(self.root)
         self.sid = desk.create(self.preview["token"], ["main.py"])["id"]
+
+    def test_individual_file_decisions_cover_only_the_reviewed_chat(self):
+        fixture = "-----BEGIN " + "PRIVATE KEY-----\nfixture marker only"
+        for n in ("one.txt", "two.txt"):
+            (self.root / n).write_text(fixture)
+        pick = desk.preview(self.root)
+        names = ["main.py", "one.txt", "two.txt"]
+        response = desk.create(pick["token"], names)["fileReview"]
+        self.assertEqual(response["paths"], ["one.txt", "two.txt"])
+        self.assertEqual(response["total"], 3)
+        self.assertEqual(len(self.peers), 1)
+        self.assertEqual(desk.confirm_files(response["token"], None), {})
+        response = desk.create(pick["token"], names)["fileReview"]
+        with self.assertRaises(ValueError):
+            desk.confirm_files(response["token"], ["main.py"])
+        response = desk.create(pick["token"], names)["fileReview"]
+        (self.root / "one.txt").write_text(fixture + " updated")
+        rescan = desk.confirm_files(response["token"], ["one.txt"])["fileReview"]
+        self.assertEqual(rescan["paths"], ["one.txt"])
+        self.assertEqual(len(self.peers), 1)
+        sid = desk.confirm_files(rescan["token"], ["one.txt"])["id"]
+        with self.assertRaises(ValueError):
+            desk.confirm_files(rescan["token"], ["one.txt"])
+        self.assertEqual({p.name for p in self.peers[sid].iterdir()}, {"one.txt", "main.py"})
+        self.assertEqual(self.reviewed[sid], {"one.txt"})
+        (self.peers[sid] / "one.txt").write_text(fixture + " edited on VPS")
+        desk.dispatch("snapshot", {"id": sid})
+        new = desk.dispatch("new-chat", {"id": sid})["fileReview"]
+        self.assertEqual(new["paths"], ["one.txt"])
+        clean = desk.confirm_files(new["token"], [])["id"]
+        self.assertEqual({p.name for p in self.peers[clean].iterdir()}, {"main.py"})
+        (self.peers[sid] / "unexpected.txt").write_text(fixture)
+        with self.assertRaises(fileset.FileReviewRequired):
+            desk.dispatch("snapshot", {"id": sid})
+
+    def test_returned_archive_cannot_approve_its_own_warning(self):
+        path = self.root / "one.txt"
+        path.write_text("-----BEGIN " + "PRIVATE KEY-----\nnot a real key")
+        z = Path(self.temp.name) / "review.zip"
+        digest = fileset.signature(path.read_bytes(), False)[0]
+        fileset.pack(self.root, ["one.txt"], z, approvals={"one.txt": digest})
+        with self.assertRaisesRegex(ValueError, "секрета"):
+            fileset.inspect_archive(z, returning={"another.txt"})
+        self.assertEqual(fileset.inspect_archive(z, returning={"one.txt"})["one.txt"][0], digest)
+
+    def test_guest_receives_reviewed_fixture_and_exports_its_edits(self):
+        project = Path(self.temp.name)
+        path = self.root / "fixture.txt"
+        marker = "-----BEGIN " + "PRIVATE KEY-----\nfixture only"
+        path.write_text(marker)
+        z = project / "initial.zip"
+        fileset.pack(self.root, ["fixture.txt"], z, approvals={
+            "fixture.txt": fileset.signature(path.read_bytes(), False)[0]})
+        base = project / "remote-state"
+        remote_dir = base / uuid.uuid4().hex
+        out = io.BytesIO()
+        with patch.object(remote, "BASE", base), patch.object(remote, "spawn"), \
+                patch.object(remote.sys, "stdin", SimpleNamespace(buffer=io.BytesIO(z.read_bytes()))):
+            self.assertTrue(remote.create(remote_dir)["ok"])
+            (remote_dir / "project/fixture.txt").write_text(marker + " changed")
+            with patch.object(remote.sys, "stdout", SimpleNamespace(buffer=out)):
+                remote.export(remote_dir)
+        z.write_bytes(out.getvalue())
+        self.assertIn("fixture.txt", fileset.inspect_archive(z, returning={"fixture.txt"}))
 
     def test_two_projects_can_stay_open_with_independent_files(self):
         self.assertNotIn(".env", [v["path"] for v in self.preview["files"]])
@@ -266,6 +335,57 @@ class LocalTests(unittest.TestCase):
         desk.process_logs(s, q)
         self.assertEqual(self.sent[-1]["value"]["status"], "denied")
 
+    def test_chat_log_approval_answers_original_request_once(self):
+        s = desk.session(self.sid)
+        q = dict(id=uuid.uuid4().hex, service="fixture-api", at=int(time.time()) - 25, minutes=2, lines=4)
+        grant = dict(id=self.sid, service=q["service"], tool="tail_logs", request=q["id"])
+        desk.dispatch("grant", dict(id=self.sid, service="fixture-worker", tool="tail_logs"))
+        with patch.object(broker, "mcp", return_value="sample response") as read:
+            desk.process_logs(s, q)
+            desk.process_logs(s, dict(q, lines=50))
+            desk.pump(s)
+            self.assertEqual(desk.view(s)["logRequest"], q)
+            with self.assertRaises(ValueError):
+                desk.dispatch("grant", dict(grant, service="different"))
+            with self.assertRaises(ValueError):
+                desk.dispatch("grant", dict(grant, request=uuid.uuid4().hex))
+            read.assert_not_called()
+            self.assertEqual(self.sent, [])
+            with patch.object(desk, "remote", side_effect=ValueError("offline")):
+                with self.assertRaisesRegex(ValueError, "offline"):
+                    desk.dispatch("grant", grant)
+            desk.pump(s)
+            desk.process_logs(s, q)
+            read.assert_called_once_with("tail_logs", {"service": "fixture-api", "since": "2m", "lines": 4})
+        self.assertEqual(len(self.sent), 1)
+        self.assertEqual(self.sent[0]["id"], q["id"])
+        self.assertEqual(self.sent[0]["value"]["text"], "sample response")
+        view = desk.view(desk.session(self.sid))
+        self.assertIsNone(view["logRequest"])
+        self.assertEqual(view["grant"]["calls"], 1)
+        self.assertNotIn("sample response", str(view["audit"]))
+
+    def test_chat_log_decline_and_expiration_do_not_read(self):
+        s = desk.session(self.sid)
+        now = int(time.time())
+        first = dict(id=uuid.uuid4().hex, service="fixture-api", at=now, minutes=3, lines=2)
+        second = dict(first, id=uuid.uuid4().hex)
+        with patch.object(broker, "mcp") as read:
+            for q in (first, second):
+                desk.process_logs(s, q)
+            desk.dispatch("decline-log", dict(id=self.sid, request=first["id"]))
+            desk.pump(s)
+            self.assertEqual(desk.view(s)["logRequest"], second)
+            self.assertEqual(self.sent[0]["id"], first["id"])
+            with patch.object(time, "time", return_value=now + 121):
+                with self.assertRaisesRegex(ValueError, "Запрос больше не активен"):
+                    desk.dispatch("grant", dict(id=self.sid, service=second["service"], tool="tail_logs", request=second["id"]))
+                desk.pump(s)
+            self.assertEqual(self.sent[1]["id"], second["id"])
+            self.assertTrue(all(r["value"]["status"] == "denied" for r in self.sent))
+            self.assertIsNone(desk.view(s)["logRequest"])
+            read.assert_not_called()
+
     def test_selected_model_survives_offline_retry(self):
         mid = uuid.uuid4().hex
         message = {"id": self.sid, "messageId": mid, "text": "fixture", "agent": "agy", "model": "model-a"}
@@ -279,6 +399,24 @@ class LocalTests(unittest.TestCase):
 
 
 class BoundaryTests(unittest.TestCase):
+    def test_missing_server_components_install_once_then_reuse_the_release(self):
+        with patch.object(desk, "READY_RELEASES", set()), patch.object(desk.provision, "profile", return_value=None), \
+                patch.object(desk.deploy, "send") as install, patch.object(desk.subprocess, "Popen") as start, \
+                patch.object(desk.subprocess, "run") as probe:
+            probe.return_value.returncode = 255
+            with self.assertRaisesRegex(ValueError, "SSH"):
+                desk.remote("health")
+            install.assert_not_called()
+            probe.return_value.returncode = 1
+            start.return_value.stdout.read.return_value = b'{"ok": true}'
+            start.return_value.wait.return_value = 0
+            self.assertTrue(desk.remote("health")["ok"])
+            self.assertTrue(desk.remote("health")["ok"])
+            install.assert_called_once_with(desk.master, update_only=True)
+            self.assertEqual(probe.call_count, 2)
+            for call in probe.call_args_list:
+                self.assertEqual(call.kwargs["stdin"], desk.subprocess.DEVNULL)
+
     def test_remote_queue_binds_model_to_turn(self):
         c = memory_db()
         c.row_factory = sqlite3.Row

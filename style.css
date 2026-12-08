@@ -495,13 +495,13 @@ textarea::placeholder, input::placeholder { color: #686e7a; }
   width: 22px;
   height: 22px;
 }
-#permissions, #chatQuota {
+#permissions, #logApproval, #chatQuota {
   margin: 8px var(--pad) 0;
   padding: 12px 14px;
   border: 1px solid var(--line);
   border-radius: 10px;
 }
-#permissions {
+#permissions, #logApproval {
   max-height: 26vh;
   overflow-y: auto;
   flex-shrink: 0;
@@ -514,6 +514,19 @@ textarea::placeholder, input::placeholder { color: #686e7a; }
   white-space: pre-wrap;
 }
 #permissions button + button { margin-left: 8px; }
+#logApproval p { margin: 3px 0 8px; font-size: 13px; }
+#logApproval .actions { flex-wrap: wrap; }
+#mcpDialog { width: min(660px, 90vw); max-height: 85vh; overflow-y: auto; }
+#mcpDialog p { color: var(--muted); font-size: 14px; }
+#mcpSource { max-width: 60%; }
+#mcpTools { margin: 8px 0 14px; max-height: 37vh; overflow-y: auto; }
+#mcpTools label, #mcpGrants > div { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 5px 0; }
+#mcpTools label > span { overflow-wrap: anywhere; }
+#mcpTools select { flex-shrink: 0; }
+#mcpFeedback { margin-top: 8px; color: var(--muted); }
+#mcpAsk { margin: 5px var(--pad); padding: 10px 14px; border: 1px solid var(--line); border-radius: 9px; }
+#mcpAsk pre { max-height: 10vh; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; }
+#audit .link { margin-left: 5px; }
 .row, .actions, .toolbar, .dialogtitle, .pickbar {
   display: flex;
   align-items: center;
@@ -754,6 +767,7 @@ dialog:not([open]) { display: none; }
   overflow-y: auto;
 }
 #setup p, #setupKeyName { font-size: 13px; line-height: 1.55; }
+.languageSetting { display: flex; align-items: center; gap: 12px; margin: 12px 0; }
 .setupFields {
   display: grid;
   grid-template-columns: 2fr .7fr 1fr;
@@ -832,6 +846,15 @@ dialog:not([open]) { display: none; }
   height: 37vh;
   overflow: auto;
   margin: 8px 0 14px;
+}
+#sensitiveReview {
+  max-width: min(590px, 90vw);
+  max-height: 85vh;
+  overflow: auto;
+}
+#sensitiveFiles {
+  max-height: 34vh;
+  overflow: auto;
 }
 .more {
   margin: 6px;
@@ -944,3 +967,11 @@ header > div:first-child {
   .chatFile, .extraFiles { padding: 6px 10px; font-size: 14px; }
   #reviewFromChat { justify-self: start; font-size: 15px; padding: 9px 11px; }
 }
+
+
+#terminal { padding: 8px var(--pad) 14px; gap: 8px; }
+.terminalBar { display: flex; align-items: center; gap: 10px; min-height: 34px; }
+#terminalStatus { font-size: 13px; color: var(--muted); }
+#terminalScreen { flex: 1; width: 100%; min-height: 0; border: 0; border-radius: 6px; background: #101216; }
+
+#returnToChat { margin: 0 var(--pad); }
